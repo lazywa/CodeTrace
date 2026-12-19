@@ -15,6 +15,7 @@ CodeTrace-0.1.0-win-x64.exe
 CodeTrace-0.1.0-win-x64.exe.sha256
 codetrace-data.zip
 pick
+release-assets/
 
 # 运行期数据（Git 仓库之外的查询索引与缓存）
 data/
