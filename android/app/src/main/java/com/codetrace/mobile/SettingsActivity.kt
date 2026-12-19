@@ -2,12 +2,14 @@ package com.codetrace.mobile
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.content.FileProvider
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -36,7 +38,19 @@ class SettingsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
         }
-        val scroll = ScrollView(this).apply { addView(root) }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.WHITE)
+            addView(root)
+        }
+        // 同样避开状态栏、挖孔、导航栏与输入法，避免设置项被遮挡。
+        val wrapper = FrameLayout(this).apply {
+            setBackgroundColor(Color.WHITE)
+            addView(scroll, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+        }
 
         root.addView(TextView(this).apply {
             text = "运行模式"
@@ -131,7 +145,8 @@ class SettingsActivity : Activity() {
             setOnClickListener { finish() }
         })
 
-        setContentView(scroll)
+        setContentView(wrapper)
+        SafeArea.apply(this, wrapper, includeIme = true)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

@@ -11,7 +11,7 @@
 | 权限 | INTERNET + ACCESS_NETWORK_STATE；本地存储使用应用私有目录，Android 9 及以下保留旧存储权限声明 |
 | 兼容范围 | Android 5.0（API 21）及以上，纯 Java/Kotlin 字节码，不依赖特定 CPU 架构 |
 
-应用标识：`com.codetrace.mobile`；版本名：`1.0.0`；版本号：`1`。
+应用标识：`com.codetrace.mobile`；版本名：`1.0.1`；版本号：`2`。
 
 ## 生成 APK
 
@@ -68,9 +68,9 @@ toolchain/sdk/build-tools/35.0.0/apksigner.bat verify --verbose --print-certs \
 ## 验证要点
 
 1. `apksigner verify` 通过，`keytool -list -v -keystore codetrace.jks` 能看到别名 `codetrace`
-2. 用 `aapt dump badging app-release.apk` 检查 `package: name='com.codetrace.mobile'`、`versionCode='1'`、`versionName='1.0.0'`、`sdkVersion:'21'`
+2. 用 `aapt dump badging app-release.apk` 检查 `package: name='com.codetrace.mobile'`、`versionCode='2'`、`versionName='1.0.1'`、`sdkVersion:'21'`
 3. 安装：`adb install -r app-release.apk`（或在手机文件管理器中点击 APK，允许安装未知来源）
-4. 首次打开应看到时间线仪表盘；若未解包数据快照，请检查 `assets/initial-data.zip` 是否随包
+4. 首次打开为空数据（不含任何预置提交记录）；若时间线空白属正常，可在应用内同步 Codeforces 或导入数据 zip
 5. 切到「连接与数据」测试连接电脑：电脑需启动 CodeTrace，手机与电脑在同一局域网；端点形如 `http://192.168.x.x:8787`
 6. 断网后重开应用，应能显示本地缓存数据
 
@@ -87,7 +87,8 @@ toolchain/sdk/build-tools/35.0.0/apksigner.bat verify --verbose --print-certs \
 
 ## 数据与跨设备
 
-- APK 内置桌面端整理好的 `initial-data.zip`，首次安装自动解包，打开就能看到已有提交
+- APK 只内置空的仓库骨架（`initial-data.zip` 不含任何提交记录），首次安装后时间线为空；历史提交需自行同步或导入数据 zip
+- 从 1.0.0 升级时，若手机里的仓库仍是旧安装包误带的原封快照，会自动清理为空，不会保留那几条预置记录
 - 「连接与数据」里可导出/导入 zip，内容与桌面项目 `data/` 一致：`submissions-repo/`、`index/`、`testdata/`
 - 手机导出的 zip 可直接解压覆盖电脑项目里的 `data/`，电脑改完的数据也可打包导回手机
 - 本地 Git 实现只处理松散对象；桌面仓库没有 packfile，因此两边格式互通
@@ -107,6 +108,7 @@ toolchain/sdk/build-tools/35.0.0/apksigner.bat verify --verbose --print-certs \
 ## 移动端适配
 
 - `viewport` + 窄屏媒体查询：导航横向滚动、筛选与表单单列、卡片与表格可横向滚动
+- 全面屏/打孔屏安全区：适配 Android 15 强制 edge-to-edge，显式处理状态栏、挖孔（displayCutout）、导航栏与输入法内边距，横竖屏切换自动重算
 - 触控目标最小 40px、复选框放大、去掉点击高亮闪烁
 - 首屏分页量由前端自己控制，长列表不会一次渲染过多
 - 同步页的 WebSocket 在 WebView 中映射为 `POST /api/sync`，事件形状不变
@@ -126,7 +128,7 @@ android/
       ├─ AndroidManifest.xml    权限、明文流量、启动入口
       ├─ res/                   主题与各密度 PNG 图标
       ├─ assets/www/            原前端三件套 + mobile-shim.js
-      ├─ assets/initial-data.zip 桌面端数据快照
+      ├─ assets/initial-data.zip 空仓库骨架（不含提交记录）
       └─ java/com/codetrace/mobile/
          ├─ MainActivity.kt      WebView 容器 + 首次解包
          ├─ LocalServer.kt       127.0.0.1:8787 本地服务 / 远程代理

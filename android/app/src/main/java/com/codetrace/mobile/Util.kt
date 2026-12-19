@@ -1,6 +1,15 @@
 package com.codetrace.mobile
 
+import android.app.Activity
 import android.content.Context
+import android.graphics.Color
+import android.os.Build
+import android.view.View
+import android.view.WindowManager
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -107,6 +116,61 @@ object U {
             return given
         }
         return "$prefix:$native"
+    }
+}
+
+/**
+ * 全面屏 / 打孔屏安全区适配。
+ *
+ * Android 15（targetSdk 35）强制开启 edge-to-edge，WebView 会铺到状态栏、挖孔和导航栏下面，
+ * 导致顶部标题被状态栏/挖孔挡住、底部内容被手势条盖住。这里显式声明绘制到挖孔区域，
+ * 再把 systemBars + displayCutout（以及可选输入法）的安全区作为容器内边距，保证内容完整可见。
+ */
+object SafeArea {
+    fun apply(activity: Activity, content: View, includeIme: Boolean = false) {
+        val window = activity.window
+        // Android 8.0 以下没有暗色导航栏图标，保持系统默认的非全面屏布局即可。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val attrs = window.attributes
+            attrs.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            window.attributes = attrs
+        }
+
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+
+        val controller = WindowCompat.getInsetsController(window, content)
+        controller.isAppearanceLightStatusBars = true
+        controller.isAppearanceLightNavigationBars = true
+
+        ViewCompat.setOnApplyWindowInsetsListener(content) { view, windowInsets ->
+            val safe = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = if (includeIme) {
+                windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            } else {
+                Insets.NONE
+            }
+            view.setPadding(
+                maxOf(safe.left, ime.left),
+                maxOf(safe.top, ime.top),
+                maxOf(safe.right, ime.right),
+                maxOf(safe.bottom, ime.bottom)
+            )
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(content)
     }
 }
 

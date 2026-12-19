@@ -32,7 +32,8 @@
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
-            android:label="连接与数据" />
+            android:label="连接与数据"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MainActivity"

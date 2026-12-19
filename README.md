@@ -194,7 +194,7 @@ CodeTrace-0.1.0-win-x64.exe --check
 
 平台限制：当前发行版是 **Windows x64 exe**，换到 macOS、Linux 或 ARM Windows 不能直接用这个 exe，需要在目标平台用源码运行或重新打包；浏览器扩展是 MV3，Chrome / Edge 上可跨平台使用。
 
-手机端见 [`android/README.md`](android/README.md)：`android/` 是可生成 APK 的完整工程，前端原样打包，默认手机本地模式（数据存在手机里），也可在设置里切换到「连接电脑」使用桌面端全部功能。首次安装内置了当前 `data/` 的快照，打开即有历史提交。
+手机端见 [`android/README.md`](android/README.md)：`android/` 是可生成 APK 的完整工程，前端原样打包，默认手机本地模式（数据存在手机里），也可在设置里切换到「连接电脑」使用桌面端全部功能。首次安装为空数据，历史提交需自行同步 Codeforces 或在应用内导入数据 zip。
 
 ## 复盘与修复（M2 / M3）
 
