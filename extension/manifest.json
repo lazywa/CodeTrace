@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "题迹 CodeTrace · 洛谷只读收录",
+  "version": "0.1.0",
+  "description": "只读收录洛谷页面上真实可见的提交与样例，单向推送到本机 127.0.0.1:8787。不爬取、不提交、不发站外请求。",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": [
+    "http://127.0.0.1:8787/*",
+    "http://127.0.0.1:8787/ws/sync"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://www.luogu.com.cn/problem/*",
+        "*://www.luogu.com.cn/problem/*/*",
+        "*://www.luogu.com.cn/record/*",
+        "*://luogu.com.cn/problem/*",
+        "*://luogu.com.cn/problem/*/*",
+        "*://luogu.com.cn/record/*"
+      ],
+      "js": ["content/luogu.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "题迹 CodeTrace"
+  }
+}

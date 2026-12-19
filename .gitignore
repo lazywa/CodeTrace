@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# 构建产物（由 packaging/build.py 生成，不入版本库）
+dist/
+build/
+packaging/file_version.txt
+CodeTrace-0.1.0-win-x64.exe
+CodeTrace-0.1.0-win-x64.exe.sha256
+codetrace-data.zip
+pick
+
+# 运行期数据（Git 仓库之外的查询索引与缓存）
+data/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# 随附构建工具链与便携 Git（体积巨大，不入版本库，按 README 自行下载）
+portable/
+android/toolchain/
+android/local.properties
+android/.gradle/
+
+# 签名密钥与配置（含私钥/密码，严禁公开）
+android/codetrace.jks
+android/keystore.properties
+
+# 本地配置与密钥
+.env
+.env.*
+!.env.example
+
+# 编辑器 / 操作系统
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log

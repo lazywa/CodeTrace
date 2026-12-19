@@ -1,0 +1,5 @@
+# 复制本文件为 local.properties 并改成你本机 Android SDK 的路径（local.properties 已被 .gitignore 排除）。
+# Windows 示例：sdk.dir=C\:\\Android\\Sdk
+# 或者设置环境变量 ANDROID_HOME / ANDROID_SDK_ROOT 指向 SDK 目录，无需此文件。
+
+sdk.dir=/path/to/android-sdk

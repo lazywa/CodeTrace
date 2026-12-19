@@ -1,0 +1,3 @@
+-keep class com.codetrace.mobile.** { *; }
+-keepattributes *JavascriptInterface*
+-dontwarn org.json.**
