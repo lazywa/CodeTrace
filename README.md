@@ -1,50 +1,50 @@
 # 题迹 CodeTrace
 
-> Local-first OJ Retro Workbench · 本地优先、Git 驱动的 OJ 提交归档与复盘工作台
+>
 
-把散落在各个 OJ 的提交收进一个本地 Git 仓库：每一次提交都是一个 commit，元数据写在
-commit message body 里，时间线来自 `git log`，代码差异来自 `git diff`；出问题的那一段
-代码可以被定位、生成补丁、沙箱里跑一遍、再作为一个新 commit 落到仓库里。
 
-**当前版本：M1–M5** —— 归档闭环、复盘与补丁、沙箱验证、洛谷只读扩展、复盘报告导出都已落地。
 
-## 边界（这些事不做）
 
-- 不篡改 OJ 上的提交记录
-- 不绕过平台规则爬取数据（洛谷明确禁止爬取提交记录，服务端不会主动请求它，只接受扩展的单向推送）
-- 不自动向 OJ 提交代码，AI 生成的补丁只落地到本地 Git，由你自己提交回平台
+
+**当前版本：M1–M5**
+
+## 边界
+
+-
+-
+-
 
 ## 快速开始
 
-**用发行版（普通用户）**：解压 `CodeTrace-<version>-win-x64.zip`，双击 `CodeTrace.exe`，浏览器会自动打开。
-首次运行的数据目录在 `%LOCALAPPDATA%\CodeTrace\data`；`CodeTrace.exe --check` 可以先看一眼环境缺什么。
+`CodeTrace-<version>-win-x64.zip``CodeTrace.exe`
+`%LOCALAPPDATA%\CodeTrace\data``CodeTrace.exe --check`
 
-**从源码跑（开发者）**：
+**从源码跑**
 
-```bash
+```
 cd backend
 python -m pip install -r requirements.txt
 python -m app                 # 或 python -m app --port 8788 --no-browser
 ```
 
-打开 <http://127.0.0.1:8787>。Windows 下也可以直接双击根目录的 `run.bat`。
+<http://127.0.0.1:8787>`run.bat`
 
 运行测试（源码目录）：
 
-```bash
-cd CodeTrace
-PYTHONPATH=backend python -m pytest -q tests
 ```
 
-测试会临时指定 `CODETRACE_HOME`，不会污染真实数据目录；覆盖 Git 归档/重建索引、
+
+```
+
+`CODETRACE_HOME`
 unified diff / search-replace 校验、限速器，以及从示例数据到复盘、沙箱、应用补丁、报告导出的完整链路。
 
 首次打开仓库是空的，两种填充方式：
 
-1. **载入示例数据**（界面「同步与导入」页或时间线空状态）—— 15 条示例提交，走的是和真实同步完全相同的归档路径
-2. **同步 Codeforces** —— 填 handle，建议先取消「同时抓取源码」快速跑一遍元数据
+1. **载入示例数据**
+2. **同步 Codeforces**
 
-运行时数据都在 `data/`：
+`data/`
 
 ```
 data/
@@ -54,44 +54,44 @@ data/
   testdata/                  # 每题的自定义样例（扩展抓来的用例存这里）
 ```
 
-设置 `CODETRACE_HOME` 可以把 `data/` 挪到别处。
+`CODETRACE_HOME``data/`
 
 ## 界面
 
 | 页面 | 内容 |
 | --- | --- |
-| 提交时间线 | 按天分组的提交卡片，verdict 节点、第 n 次尝试、标签；点开进详情 |
-| 提交详情 · 源码 | 行号 + 轻量语法高亮 |
-| 提交详情 · 对比 | **与同一道题上一次提交的 diff**（跨文件名，直接比 blob） |
-| 提交详情 · 复盘与修复 | verdict 链、标签压力、嫌疑区间、补丁 diff 审查、沙箱前后对照、应用为 commit |
-| 提交详情 · 元数据 | 归档路径、commit、平台、耗时、原始 verdict 等；可校正提交时间 |
-| 错误统计 | AC 率、攻克题目数、verdict 分布、月度提交量、标签失败率、还没攻克的题 |
-| 同步与导入 | Codeforces 同步（WebSocket 实时日志）、手动/扩展导入、模型设置、从 Git 重建索引 |
-| 回收站 | 已删除提交列表、勾选后**永久删除**或恢复 |
-| 黑名单 | 按题目屏蔽，命中题目不出现在时间线与统计里，抓取也会跳过 |
+|||
+|||
+|| **与同一道题上一次提交的 diff**|
+|||
+|
 
-深链接：`#/s/cf:268052014/diff`（对比）、`#/s/cf:268052014/analysis`（复盘）、`#/trash`（回收站）、`#/blacklist`（黑名单）。
+
+
+|||
+
+`#/s/cf:268052014/diff``#/s/cf:268052014/analysis``#/trash``#/blacklist`
 
 ## 删除：回收站与永久删除
 
-时间线右上角「批量管理」进入选择模式：点卡片勾选、`全选当前列表`、`清除`，填可选备注后点「删除所选」或「加入黑名单」。
+`全选当前列表``清除`
 
 **第一级：移入回收站（可恢复）**
 
-- 删除 = 追加一条 `delete:` tombstone commit（`.codetrace/tombstones/*.json`），不改写历史、不 `git rm`
-- `POST /api/reindex` 会读取墓碑状态，被删条目不会"复活"
-- 删除态下再同步/导入同一提交会被拦下并提示先恢复，避免反复删除又回来
-- 恢复 = 追加一条 `restore:` commit，按最新提交重建索引行，源码与 diff 都完整回来
+`delete:``.codetrace/tombstones/*.json``git rm`
+- `POST /api/reindex`
+-
+`restore:`
 
 **第二级：永久删除（改写历史）**
 
 粒度是「从回收站删除」，也允许直接对索引里的提交执行：
 
-- 重写整个 Git 历史：被删提交的 commit、blob、关联 fix commit 与墓碑记录一并移除，其余提交按原消息与原时间重放
-- 重写后分支指向新 head，并用 `reflog expire --expire=now --all` + `gc --prune=now` 让旧对象尽快不可达
-- **因为历史里不留痕迹，之后重新同步或抓取同一条提交会作为新记录再次归档**，不再被墓碑挡住
-- 其余仍在回收站的条目会自动合并成一条新墓碑保留，删除时间不丢
-- 这是一次性不可逆操作，UI 会二次确认；单次上限 500 条
+-
+`reflog expire --expire=now --all``gc --prune=now`
+- **因为历史里不留痕迹，之后重新同步或抓取同一条提交会作为新记录再次归档**
+-
+-
 - 同时会把 `cf:` / `codeforces:` 两套命名空间统一，避免同一提交出现两份
 
 ## 黑名单
