@@ -11,7 +11,15 @@ from .config import Settings, settings
 from .db import IndexDB
 from .demo import demo_submissions, demo_testdata
 from .gitstore import GitStore, GitStoreError
-from .models import Submission, canonical_submission_id, normalize_platform, parse_datetime, source_hash
+from .models import (
+    Submission,
+    canonical_submission_id,
+    merge_tags,
+    normalize_platform,
+    parse_datetime,
+    source_hash,
+    verdict_tags,
+)
 from .sandbox.service import SandboxService
 
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
@@ -440,10 +448,12 @@ class CodeTraceService:
             verdict=submission.verdict,
             submitted_at=when,
             tags=list(submission.tags),
+            custom_tags=list(submission.custom_tags),
             raw_verdict=submission.raw_verdict,
             duration_ms=submission.duration_ms,
             memory_bytes=submission.memory_bytes,
             raw=dict(submission.raw or {}),
+            stats=dict(submission.stats or {}),
         )
         updated.raw["time_source"] = "manual"
         updated.raw["retimed_from"] = previous.isoformat()
@@ -459,6 +469,82 @@ class CodeTraceService:
             "git_commit": sha,
             "time_source": "manual",
             "settings_note": "后续从 Codeforces 同步时，已存在的提交不会被抓取时间覆盖",
+        }
+
+    def update_tags(
+        self,
+        submission_id: str,
+        *,
+        tags: list[str] | None = None,
+        add: list[str] | None = None,
+        remove: list[str] | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Edit custom tags for a submission and persist them to Git (source of truth).
+
+        Pass `tags` to replace all custom tags, or `add`/`remove` to patch them.
+        Verdict-derived tags and OJ problem tags are not stored here — they are derived
+        automatically so CE/TLE etc. remain searchable without rewriting history.
+        """
+        submission = self.db.get(submission_id)
+        if not submission:
+            raise KeyError(submission_id)
+        current = list(submission.custom_tags)
+        if tags is not None:
+            if not isinstance(tags, list):
+                raise ValueError("tags 必须是字符串数组")
+            current = [str(t).strip() for t in tags if str(t).strip()]
+        else:
+            for t in add or []:
+                name = str(t).strip()
+                if name and name not in current:
+                    current.append(name)
+            drop = {str(t).strip() for t in remove or []}
+            current = [t for t in current if t not in drop]
+        # Dedupe preserving order, cap length and count to keep metadata tidy.
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for t in current:
+            if t not in seen:
+                seen.add(t)
+                cleaned.append(t[:40])
+        cleaned = cleaned[:20]
+        if cleaned == list(submission.custom_tags):
+            return {
+                "changed": False,
+                "id": submission.id,
+                "custom_tags": cleaned,
+                "all_tags": merge_tags(submission.tags, cleaned, submission.verdict),
+                "reason": "标签未变化",
+            }
+        updated = Submission(
+            id=submission.id,
+            platform=submission.platform,
+            problem_id=submission.problem_id,
+            problem_name=submission.problem_name,
+            language=submission.language,
+            source_code=submission.source_code,
+            verdict=submission.verdict,
+            submitted_at=submission.submitted_at,
+            tags=list(submission.tags),
+            custom_tags=cleaned,
+            raw_verdict=submission.raw_verdict,
+            duration_ms=submission.duration_ms,
+            memory_bytes=submission.memory_bytes,
+            raw=dict(submission.raw or {}),
+            stats=dict(submission.stats or {}),
+        )
+        sha = self.store.tag_submission(
+            updated, str((submission.raw or {}).get("source_path") or ""), note
+        )
+        self.db.upsert(updated)
+        return {
+            "changed": True,
+            "id": submission.id,
+            "custom_tags": cleaned,
+            "verdict_tags": verdict_tags(updated.verdict),
+            "all_tags": updated.all_tags,
+            "git_commit": sha,
         }
 
     def archive(self, submission: Submission, *, dedupe: str = "id") -> dict[str, Any]:
@@ -481,10 +567,35 @@ class CodeTraceService:
         if dedupe == "id":
             existing = self.db.get(submission.id)
             if existing:
+                # 扩展纠正：旧记录的时间是抓取时刻（time_source=fetch / unknown），
+                # 重新收录带来 OJ 真实提交时间（time_source=oj）时，允许覆盖纠错，
+                # 一并更新判题结果与题名；保留用户手动打的自定义标签。
+                new_ts = (submission.raw or {}).get("time_source")
+                old_ts = (existing.raw or {}).get("time_source")
+                if (
+                    submission.source_available
+                    and new_ts == "oj"
+                    and old_ts in ("fetch", "unknown", None)
+                ):
+                    if existing.custom_tags:
+                        submission.custom_tags = list(existing.custom_tags)
+                    try:
+                        sha = self.store.archive_submission(submission, name_suffix="reparse")
+                    except GitStoreError as exc:
+                        return {"status": "error", "id": submission.id, "reason": str(exc)}
+                    self.db.upsert(submission)
+                    return {
+                        "status": "updated",
+                        "id": submission.id,
+                        "git_commit": sha,
+                        "reason": "已用 OJ 真实提交时间与判题结果纠正旧记录",
+                    }
                 # A metadata-only archive can be upgraded later without rewriting history.
                 if not existing.source_available and submission.source_available:
                     # 时间线以提交时间为准：补齐源码时保留已有时间，不让抓取时间覆盖。
                     submission.submitted_at = existing.submitted_at
+                    if existing.custom_tags:
+                        submission.custom_tags = list(existing.custom_tags)
                     submission.raw = dict(submission.raw)
                     submission.raw["time_source"] = (existing.raw or {}).get("time_source") or "preserved"
                     try:
@@ -548,6 +659,8 @@ class CodeTraceService:
                 verdict=str(payload.get("verdict") or "UNKNOWN"),
                 submitted_at=parse_datetime(raw_time),
                 tags=[str(tag) for tag in (payload.get("tags") or [])],
+                custom_tags=[str(tag) for tag in (payload.get("custom_tags") or [])],
+                stats=dict(payload.get("stats") or {}),
                 raw={
                     "native_id": native_id or None,
                     "source": payload.get("source") or "manual",

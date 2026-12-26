@@ -44,9 +44,14 @@ class LocalApi(private val ctx: Context) {
             path == "/api/overview" && method == "GET" -> ok(overview())
 
             path == "/api/submissions" && method == "GET" -> {
-                val items = db.list(q["verdict"], q["platform"], q["q"] ?: q["query"], (q["limit"] ?: "200").toIntOrNull() ?: 200)
+                val items = db.list(q["verdict"], q["platform"], q["q"] ?: q["query"], q["tag"], (q["limit"] ?: "200").toIntOrNull() ?: 200)
                 val arr = JSONArray(); items.forEach { arr.put(it) }
                 ok(U.obj("items" to arr, "total" to items.size))
+            }
+
+            path == "/api/tags" && method == "GET" -> {
+                val arr = JSONArray(); db.allTags().forEach { arr.put(it) }
+                ok(U.obj("items" to arr, "total" to arr.length()))
             }
 
             path == "/api/submissions/delete" && method == "POST" -> ok(deleteSubmissions(payload))
@@ -134,6 +139,11 @@ class LocalApi(private val ctx: Context) {
                 ok(updateTime(id, payload))
             }
 
+            path.startsWith("/api/submissions/") && method == "POST" && path.endsWith("/tags") -> {
+                val id = java.net.URLDecoder.decode(path.substringAfter("/api/submissions/").substringBefore("/tags"), "UTF-8")
+                ok(updateTags(id, payload))
+            }
+
             else -> throw ApiError(404, "本地模式没有这个接口：$path")
         }
     }
@@ -209,11 +219,13 @@ class LocalApi(private val ctx: Context) {
         "raw_verdict" to s.optString("raw_verdict", s.optString("verdict")),
         "submitted_at" to U.iso(s.optString("submitted_at")),
         "tags" to (s.optJSONArray("tags") ?: JSONArray()),
+        "custom_tags" to (s.optJSONArray("custom_tags") ?: JSONArray()),
         "source_path" to sourcePath,
         "source_available" to s.optString("source_code").isNotBlank(),
         "duration_ms" to s.optInt("duration_ms", 0),
         "memory_bytes" to s.optInt("memory_bytes", 0),
-        "import_hash" to s.optString("import_hash")
+        "import_hash" to s.optString("import_hash"),
+        "stats" to (s.optJSONObject("stats") ?: JSONObject())
     )
 
     private fun archive(s: JSONObject, dedupe: String = "id"): JSONObject {
@@ -300,7 +312,8 @@ class LocalApi(private val ctx: Context) {
             "duration_ms" to body.optInt("duration_ms", 0),
             "memory_bytes" to body.optInt("memory_bytes", 0),
             "raw" to raw,
-            "import_hash" to sha256(source)
+            "import_hash" to sha256(source),
+            "stats" to (body.optJSONObject("stats") ?: JSONObject())
         )
         val result = archive(submission, if (body.has("submission_id") || given.isNotBlank()) "id" else "hash")
         val samples = body.optJSONArray("samples")
@@ -387,9 +400,11 @@ class LocalApi(private val ctx: Context) {
             "verdict" to db.normalizeVerdict(meta.optString("verdict")),
             "submitted_at" to U.iso(meta.optString("submitted_at")),
             "tags" to (meta.optJSONArray("tags") ?: JSONArray()),
+            "custom_tags" to (meta.optJSONArray("custom_tags") ?: JSONArray()),
             "git_commit" to sha, "raw_verdict" to meta.optString("raw_verdict", ""),
             "duration_ms" to meta.optInt("duration_ms", 0), "memory_bytes" to meta.optInt("memory_bytes", 0),
-            "raw" to raw, "import_hash" to sha256(source)
+            "raw" to raw, "import_hash" to sha256(source),
+            "stats" to (meta.optJSONObject("stats") ?: JSONObject())
         )
     }
 
@@ -435,8 +450,10 @@ class LocalApi(private val ctx: Context) {
     private fun deleteSubmissions(payload: JSONObject): JSONObject {
         val ids = payload.optJSONArray("ids")?.let { U.strings(it) } ?: emptyList()
         val targets = if (payload.optBoolean("all_matching")) {
-            db.list(payload.optString("verdict").ifBlank { null }, payload.optString("platform").ifBlank { null },
-                payload.optString("q").ifBlank { null }, 2000).map { it.optString("id") }
+            db.list(verdict = payload.optString("verdict").ifBlank { null },
+                platform = payload.optString("platform").ifBlank { null },
+                query = payload.optString("q").ifBlank { null },
+                tag = payload.optString("tag").ifBlank { null }, limit = 2000).map { it.optString("id") }
         } else ids
         val unique = targets.distinct().filter { it.isNotBlank() }
         if (unique.isEmpty()) throw ApiError(400, "没有选中任何提交")
@@ -573,6 +590,44 @@ class LocalApi(private val ctx: Context) {
         s.put("git_commit", sha)
         db.upsert(s)
         return U.obj("changed" to true, "id" to id, "submitted_at" to target.toString(), "git_commit" to sha, "time_source" to "manual")
+    }
+
+    private fun updateTags(id: String, payload: JSONObject): JSONObject {
+        val s = db.get(id) ?: throw ApiError(404, "提交不存在：$id")
+        val current = U.strings(s.optJSONArray("custom_tags") ?: JSONArray()).toMutableList()
+        if (payload.has("tags") && !payload.isNull("tags")) {
+            current.clear()
+            U.strings(payload.optJSONArray("tags")).forEach { current.add(it.trim()) }
+        } else {
+            U.strings(payload.optJSONArray("add")).forEach { t ->
+                val name = t.trim()
+                if (name.isNotEmpty() && name !in current) current.add(name)
+            }
+            val remove = U.strings(payload.optJSONArray("remove")).map { it.trim() }.toSet()
+            current.removeAll { it in remove }
+        }
+        val seen = mutableSetOf<String>()
+        val cleaned = mutableListOf<String>()
+        current.forEach { if (it.isNotEmpty() && seen.add(it)) cleaned.add(it.take(40)) }
+        val finalTags = cleaned.take(20)
+        val old = U.strings(s.optJSONArray("custom_tags") ?: JSONArray())
+        if (finalTags == old) {
+            return U.obj("changed" to false, "id" to id, "custom_tags" to JSONArray().apply { finalTags.forEach { put(it) } }, "reason" to "标签未变化")
+        }
+        val oldPath = s.optJSONObject("raw")?.optString("source_path") ?: ""
+        s.put("custom_tags", JSONArray().apply { finalTags.forEach { put(it) } })
+        val token = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"))
+        val sha = writeSubmissionCommit(s, "tags_$token", oldPath)
+        s.put("git_commit", sha)
+        db.upsert(s)
+        val verdict = s.optString("verdict")
+        val all = IndexDb.mergeTags(U.strings(s.optJSONArray("tags")), finalTags, verdict)
+        return U.obj(
+            "changed" to true, "id" to id, "git_commit" to sha,
+            "custom_tags" to JSONArray().apply { finalTags.forEach { put(it) } },
+            "verdict_tags" to JSONArray().apply { IndexDb.verdictTags(verdict).forEach { put(it) } },
+            "all_tags" to JSONArray().apply { all.forEach { put(it) } }
+        )
     }
 
     // ---------- 复盘 ----------

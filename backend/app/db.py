@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from .config import Settings, settings
 from .gitstore import CommitRecord, GitStore
-from .models import Submission, parse_datetime
+from .models import VERDICTS, Submission, merge_tags, parse_datetime, verdict_tags
 
 _SUBMISSION_COLUMNS = (
     "id",
@@ -24,12 +24,14 @@ _SUBMISSION_COLUMNS = (
     "verdict",
     "submitted_at",
     "tags",
+    "custom_tags",
     "git_commit",
     "raw_verdict",
     "duration_ms",
     "memory_bytes",
     "raw",
     "import_hash",
+    "stats",
 )
 
 
@@ -72,12 +74,14 @@ class IndexDB:
                     verdict TEXT NOT NULL,
                     submitted_at TEXT NOT NULL,
                     tags TEXT NOT NULL DEFAULT '[]',
+                    custom_tags TEXT NOT NULL DEFAULT '[]',
                     git_commit TEXT NOT NULL DEFAULT '',
                     raw_verdict TEXT,
                     duration_ms INTEGER,
                     memory_bytes INTEGER,
                     raw TEXT NOT NULL DEFAULT '{}',
                     import_hash TEXT NOT NULL DEFAULT '',
+                    stats TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE INDEX IF NOT EXISTS idx_sub_problem ON submissions(platform, problem_id, submitted_at);
@@ -108,6 +112,12 @@ class IndexDB:
                 );
                 """
             )
+            # 旧索引迁移：补齐 custom_tags 列（Git 始终是真相源，缺失时为空）。
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(submissions)").fetchall()}
+            if "custom_tags" not in cols:
+                conn.execute("ALTER TABLE submissions ADD COLUMN custom_tags TEXT NOT NULL DEFAULT '[]'")
+            if "stats" not in cols:
+                conn.execute("ALTER TABLE submissions ADD COLUMN stats TEXT NOT NULL DEFAULT '{}'")
 
     @staticmethod
     def _row_to_submission(row: sqlite3.Row) -> Submission:
@@ -121,11 +131,13 @@ class IndexDB:
             verdict=row["verdict"],
             submitted_at=parse_datetime(row["submitted_at"]),
             tags=json.loads(row["tags"] or "[]"),
+            custom_tags=json.loads((row["custom_tags"] if "custom_tags" in row.keys() else "[]") or "[]"),
             git_commit=row["git_commit"] or None,
             raw_verdict=row["raw_verdict"],
             duration_ms=row["duration_ms"],
             memory_bytes=row["memory_bytes"],
             raw=json.loads(row["raw"] or "{}"),
+            stats=json.loads((row["stats"] if "stats" in row.keys() else "{}") or "{}"),
         )
 
     def upsert(self, submission: Submission) -> None:
@@ -139,12 +151,14 @@ class IndexDB:
             submission.verdict,
             submission.submitted_at.isoformat(),
             json.dumps(submission.tags, ensure_ascii=False),
+            json.dumps(submission.custom_tags, ensure_ascii=False),
             submission.git_commit or "",
             submission.raw_verdict,
             submission.duration_ms,
             submission.memory_bytes,
             json.dumps(submission.raw, ensure_ascii=False, default=str),
             submission.import_hash,
+            json.dumps(submission.stats, ensure_ascii=False, default=str),
         )
         columns = ", ".join(_SUBMISSION_COLUMNS)
         placeholders = ", ".join("?" for _ in _SUBMISSION_COLUMNS)
@@ -177,12 +191,29 @@ class IndexDB:
             ).fetchone()
         return self._row_to_submission(row) if row else None
 
+    @staticmethod
+    def _tag_clause(tag: str) -> tuple[str, list[Any]]:
+        """Match a tag against problem tags, custom tags and derived verdict tags."""
+        needle = tag.strip()
+        like = f'%"{needle}"%'
+        # json_each requires JSON1 (bundled in modern SQLite); LIKE on the JSON text
+        # keeps compatibility with minimal SQLite builds used on some devices.
+        parts = ["tags LIKE ?", "custom_tags LIKE ?"]
+        params: list[Any] = [like, like]
+        verdict_hits = [v for v in sorted(VERDICTS) if needle in verdict_tags(v)]
+        if verdict_hits:
+            placeholders = ", ".join("?" for _ in verdict_hits)
+            parts.append(f"verdict IN ({placeholders})")
+            params.extend(verdict_hits)
+        return "(" + " OR ".join(parts) + ")", params
+
     def list(
         self,
         *,
         verdict: str | None = None,
         platform: str | None = None,
         query: str | None = None,
+        tag: str | None = None,
         limit: int = 200,
     ) -> list[Submission]:
         clauses: list[str] = [self.BLACKLIST_FILTER]
@@ -197,6 +228,10 @@ class IndexDB:
             clauses.append("(problem_id LIKE ? OR problem_name LIKE ? OR id LIKE ?)")
             like = f"%{query.strip()}%"
             params.extend([like, like, like])
+        if tag and tag.strip():
+            clause, tparams = self._tag_clause(tag)
+            clauses.append(clause)
+            params.extend(tparams)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         params.append(max(1, min(int(limit), 2000)))
         with self._conn() as conn:
@@ -227,6 +262,7 @@ class IndexDB:
         verdict: str | None = None,
         platform: str | None = None,
         query: str | None = None,
+        tag: str | None = None,
     ) -> list[str]:
         """All ids matching the current filter, ignoring pagination (batch operations)."""
         clauses: list[str] = [self.BLACKLIST_FILTER]
@@ -241,12 +277,39 @@ class IndexDB:
             clauses.append("(problem_id LIKE ? OR problem_name LIKE ? OR id LIKE ?)")
             like = f"%{query.strip()}%"
             params.extend([like, like, like])
+        if tag and tag.strip():
+            clause, tparams = self._tag_clause(tag)
+            clauses.append(clause)
+            params.extend(tparams)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self._conn() as conn:
             rows = conn.execute(
                 f"SELECT id FROM submissions{where} ORDER BY submitted_at DESC", params
             ).fetchall()
         return [row["id"] for row in rows]
+
+    def all_tags(self) -> list[dict[str, Any]]:
+        """Aggregate all searchable tags (problem / custom / verdict) with counts."""
+        counts: dict[str, dict[str, Any]] = {}
+
+        def bump(name: str, kind: str) -> None:
+            item = counts.setdefault(name, {"tag": name, "count": 0, "kinds": []})
+            item["count"] += 1
+            if kind not in item["kinds"]:
+                item["kinds"].append(kind)
+
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT tags, custom_tags, verdict FROM submissions WHERE " + self.BLACKLIST_FILTER
+            ).fetchall()
+        for row in rows:
+            for t in json.loads(row["tags"] or "[]"):
+                bump(str(t), "problem")
+            for t in json.loads((row["custom_tags"] if "custom_tags" in row.keys() else "[]") or "[]"):
+                bump(str(t), "custom")
+            for t in verdict_tags(row["verdict"]):
+                bump(t, "verdict")
+        return sorted(counts.values(), key=lambda x: (-x["count"], x["tag"]))
 
     def remove_many(self, ids: list[str]) -> int:
         """Delete index rows only; Git history keeps the data recoverable."""
@@ -313,7 +376,8 @@ class IndexDB:
     def stats(self) -> dict[str, Any]:
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT verdict, platform, problem_id, problem_name, submitted_at, tags FROM submissions "
+                "SELECT verdict, platform, problem_id, problem_name, submitted_at, tags, custom_tags, stats "
+                "FROM submissions "
                 f"WHERE {self.BLACKLIST_FILTER}"
             ).fetchall()
         total = len(rows)
@@ -324,9 +388,26 @@ class IndexDB:
         monthly: Counter[str] = Counter()
         tag_stats: dict[str, Counter[str]] = defaultdict(Counter)
         unsolved: dict[tuple[str, str], dict[str, Any]] = {}
+        # 收藏前记录的界面统计聚合：每条提交（主键 id 唯一）只计入一次，避免重复统计或漏统。
+        testpoint_stats: Counter[str] = Counter()
+        testpoint_total = 0
+        stats_covered = 0
         for row in rows:
             when = parse_datetime(row["submitted_at"])
             monthly[when.strftime("%Y-%m")] += 1
+            snap = json.loads((row["stats"] if "stats" in row.keys() else "{}") or "{}")
+            tp = snap.get("testpoints") or {}
+            counts = tp.get("counts") or {}
+            if counts:
+                stats_covered += 1
+                for state, n in counts.items():
+                    try:
+                        amount = int(n)
+                    except (TypeError, ValueError):
+                        continue
+                    if amount > 0:
+                        testpoint_stats[str(state).upper()] += amount
+                        testpoint_total += amount
             key = (row["platform"], row["problem_id"])
             if key not in unsolved or when > parse_datetime(unsolved[key]["last_at"]):
                 unsolved[key] = {
@@ -336,7 +417,12 @@ class IndexDB:
                     "verdict": row["verdict"],
                     "last_at": row["submitted_at"],
                 }
-            for tag in json.loads(row["tags"] or "[]"):
+            row_tags = merge_tags(
+                json.loads(row["tags"] or "[]"),
+                json.loads((row["custom_tags"] if "custom_tags" in row.keys() else "[]") or "[]"),
+                row["verdict"],
+            )
+            for tag in row_tags:
                 tag_stats[str(tag)][row["verdict"]] += 1
                 tag_stats[str(tag)]["total"] += 1
         # Remove solved problems after the loop using a second lightweight query.
@@ -377,6 +463,10 @@ class IndexDB:
             "tag_stats": tag_rows[:30],
             "unsolved": unsolved_list[:30],
             "platforms": dict(Counter(row["platform"] for row in rows)),
+            # 界面统计快照聚合（收藏前统计 → 收藏后落盘，按提交 ID 去重）。
+            "testpoint_stats": dict(sorted(testpoint_stats.items())),
+            "testpoint_total": testpoint_total,
+            "stats_covered_submissions": stats_covered,
         }
 
     def add_analysis(self, submission_id: str, kind: str, payload: dict[str, Any]) -> int:
@@ -458,6 +548,7 @@ class IndexDB:
             verdict=str(meta.get("verdict") or "UNKNOWN"),
             submitted_at=parse_datetime(meta.get("submitted_at") or record.committed_at),
             tags=list(meta.get("tags") or []),
+            custom_tags=list(meta.get("custom_tags") or []),
             git_commit=record.sha,
             raw_verdict=meta.get("raw_verdict"),
             duration_ms=meta.get("duration_ms"),
@@ -468,6 +559,7 @@ class IndexDB:
                 "source_path": source_path or None,
                 "source_available": bool(source),
             },
+            stats=dict(meta.get("stats") or {}),
         )
 
     def rebuild_from_git(self, store: GitStore | None = None) -> dict[str, Any]:

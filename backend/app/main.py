@@ -105,9 +105,22 @@ async def overview() -> dict[str, Any]:
 
 
 @app.get("/api/submissions")
-async def submissions(verdict: str | None = None, platform: str | None = None, q: str | None = None, limit: int = 200) -> dict[str, Any]:
-    items = service.db.list(verdict=verdict, platform=platform, query=q, limit=limit)
+async def submissions(
+    verdict: str | None = None,
+    platform: str | None = None,
+    q: str | None = None,
+    tag: str | None = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    items = service.db.list(verdict=verdict, platform=platform, query=q, tag=tag, limit=limit)
     return {"items": [item.to_dict() for item in items], "total": len(items)}
+
+
+@app.get("/api/tags")
+async def tags() -> dict[str, Any]:
+    """All searchable tags with counts and kinds (problem / custom / verdict)."""
+    items = service.db.all_tags()
+    return {"items": items, "total": len(items)}
 
 
 @app.get("/api/submissions/{submission_id}")
@@ -193,6 +206,18 @@ async def remove_blacklist(payload: dict[str, Any]) -> dict[str, Any]:
     return service.remove_blacklist(
         items=[item for item in (raw_items or []) if isinstance(item, dict)],
         ids=[str(item) for item in (raw_ids or [])],
+        note=str(payload.get("note") or ""),
+    )
+
+
+@app.post("/api/submissions/{submission_id}/tags")
+async def update_submission_tags(submission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Edit custom tags for one submission (persisted to Git history)."""
+    return service.update_tags(
+        submission_id,
+        tags=payload.get("tags"),
+        add=payload.get("add"),
+        remove=payload.get("remove"),
         note=str(payload.get("note") or ""),
     )
 

@@ -23,6 +23,62 @@
     return Array.prototype.slice.call((root || document).querySelectorAll("*"));
   }
 
+  // ---------- 记录数据结构（来自页面内嵌 JSON / 只读桥接） ----------
+  // 洛谷新版记录页默认停在「评测信息」标签，源码所在的「源代码」标签未点开时
+  // 不会出现在 DOM 中；但当前记录数据（含 record.sourceCode）已由页面自己加载：
+  //   - 首次打开/刷新：内嵌在 <script id="lentille-context" type="application/json">
+  //   - 页面内 SPA 切换记录：由 luogu-bridge.js 旁路捕获 /record/{id} 的响应
+  // 两条路径都只读，不额外发请求、不点击任何按钮。
+  var capturedRecord = null;
+
+  function pickRecordSource(record, info) {
+    if (!record || typeof record !== "object") return null;
+    if (info && info.kind === "record" && info.submissionId && record.id != null &&
+        String(record.id) !== String(info.submissionId)) {
+      return null; // SPA 切换后残留的上一条记录，宁可不取也不张冠李戴
+    }
+    var code = record.sourceCode;
+    if (typeof code !== "string" || !trim(code)) return null;
+    return trim(code);
+  }
+
+  function sourceFromContext(info) {
+    var el = document.getElementById("lentille-context");
+    if (!el) return null;
+    var raw = trim(el.textContent).replace(/;\s*$/, "");
+    if (!raw) return null;
+    try {
+      var ctx = JSON.parse(raw);
+      var record = (ctx && ctx.data && ctx.data.record) ||
+        (ctx && ctx.currentData && ctx.currentData.record) ||
+        (ctx && ctx.record) || null;
+      return pickRecordSource(record, info);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function sourceFromBridge(info) {
+    return pickRecordSource(capturedRecord, info);
+  }
+
+  function initRecordBridge() {
+    if (typeof document === "undefined" || !document.addEventListener) return;
+    document.addEventListener("codetrace:record-data", function (ev) {
+      var detail = ev && ev.detail;
+      if (typeof detail === "string") {
+        try { detail = JSON.parse(detail); } catch (e) { return; }
+      }
+      if (!detail || typeof detail !== "object") return;
+      if (detail.id == null || typeof detail.sourceCode !== "string" || !detail.sourceCode) return;
+      capturedRecord = { id: String(detail.id), sourceCode: detail.sourceCode };
+    });
+    if (typeof CustomEvent === "function" && document.dispatchEvent) {
+      try { document.dispatchEvent(new CustomEvent("codetrace:request-record")); } catch (e) {}
+    }
+  }
+  initRecordBridge();
+
   // 在一组选择器里取第一个非空文本；validator 可进一步筛选。
   function pickText(root, selectors, validator, label) {
     for (var i = 0; i < selectors.length; i += 1) {
@@ -67,17 +123,98 @@
   }
 
   // ---------- 字段抓取（只读） ----------
+  // 洛谷新版记录详情页右侧信息卡是「标签 + 值」结构（评测状态/评测分数/提交时间/所属题目）。
+  // 用标签文字定位值，而不是依赖易变的 class 名。
+  function labelValue(labelPattern, maxLen) {
+    var limit = maxLen || 160;
+    var nodes = allElements(document);
+    var bestLabel = null;
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      var t = trim(el.textContent);
+      if (!t || t.length > 14 || !labelPattern.test(t)) continue;
+      var childHasSame = false;
+      if (el.children) {
+        for (var c = 0; c < el.children.length; c += 1) {
+          if (labelPattern.test(trim(el.children[c].textContent))) { childHasSame = true; break; }
+        }
+      }
+      if (childHasSame) continue;
+      var depth = el.children ? el.children.length : 0;
+      if (!bestLabel || depth < (bestLabel.children ? bestLabel.children.length : 0)) bestLabel = el;
+    }
+    if (!bestLabel) return null;
+    var labelText = trim(bestLabel.textContent);
+    var parent = bestLabel.parentElement;
+    if (parent && parent.children) {
+      var candidates = [];
+      for (var k = 0; k < parent.children.length; k += 1) {
+        var sib = parent.children[k];
+        if (sib === bestLabel) continue;
+        var sv = trim(sib.textContent);
+        if (sv && sv !== labelText && sv.length <= limit) candidates.push(sv);
+      }
+      if (candidates.length) {
+        candidates.sort(function (a, b) { return b.length - a.length; });
+        return candidates[0];
+      }
+      var pv = trim(parent.textContent).replace(labelText, "").trim();
+      if (pv && pv.length <= limit) return pv;
+    }
+    var next = bestLabel.nextElementSibling;
+    if (next) {
+      var nv = trim(next.textContent);
+      if (nv && nv.length <= limit) return nv;
+    }
+    return null;
+  }
+
+  // 洛谷显示的提交时间是北京时间（UTC+8），转成带时区的 ISO，
+  // 避免后端 parse_datetime 把无时区字符串当作 UTC 导致 8 小时偏差。
+  function normalizeBeijingTime(text) {
+    var m = String(text || "").match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return null;
+    function p2(n) { return String(Number(n)).length < 2 ? "0" + Number(n) : String(Number(n)); }
+    return m[1] + "-" + p2(m[2]) + "-" + p2(m[3]) + "T" + p2(m[4]) + ":" + m[5] + ":" + (m[6] || "00") + "+08:00";
+  }
+
+  var PROBLEM_ID_PATTERN = /\b(P\d+|CF\d+[A-Z]?|B\d+|AT\d+|UVA\d+|SP\d+|LOJ\d+|[A-Z]+\d+[A-Z]?)\b/i;
+  var VERDICT_WORDS = /^(AC|WA|TLE|MLE|RE|CE|PE|OLE|PARTIAL|UNKNOWN|UNACCEPTED|ACCEPTED|通过|编译错误|超时|答案错误|运行错误)$/i;
+
   function scrapeProblemId(info) {
     if (info.kind === "problem") return info.problemId;
-    // 记录页：题号通常出现在页面文本里，形如 P1001 / CF123A / B2001 等。
+    // 记录页：优先从「所属题目」（如 P17104 [入门赛 #49] ...）提取题号。
+    var title = labelValue(/^(所属题目|题目|Problem)$/i, 140);
+    if (title) {
+      var m = title.match(PROBLEM_ID_PATTERN);
+      if (m) return m[1];
+    }
     var fromText = findByPattern(document, /^(P\d+|CF\d+[A-Z]?|B\d+|AT\d+|UVA\d+|SP\d+|LOJ\d+|[A-Z]+\d+[A-Z]?)$/i, 16);
     return fromText || null;
   }
 
   function scrapeProblemName() {
+    var fromLabel = labelValue(/^(所属题目|题目|Problem)$/i, 140);
+    if (fromLabel) return fromLabel;
     return pickText(document, ["h1", ".problem-title", "[class*='title']", "header h2"], function (v) {
       return v.length <= 120;
     });
+  }
+
+  // 统计「测试点信息」区里每个测试点的判题状态（叶子节点短文本，避免父子重复计数）。
+  function scrapeTestpointCounts() {
+    var counts = {};
+    var nodes = allElements(document);
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      var t = trim(el.textContent);
+      if (!t || t.length > 8) continue;
+      if (el.children && el.children.length) continue;
+      if (!/^(AC|TLE|WA|RE|MLE|CE|PE|OLE|UKE|PARTIAL)$/i.test(t)) continue;
+      var key = t.toUpperCase();
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    return counts;
   }
 
   function scrapeVerdict() {
@@ -85,49 +222,69 @@
       "accepted": "AC", "ac": "AC", "通过": "AC", "已通过": "AC",
       "wrong answer": "WA", "wa": "WA", "答案错误": "WA",
       "runtime error": "RE", "re": "RE", "运行时错误": "RE",
-      "compile error": "CE", "ce": "CE", "编译错误": "CE", "编译失败": "CE",
+      "compile error": "CE", "ce": "CE", "编译错误": "CE", "编译失败": "CE", "编译出错": "CE",
       "presentation error": "PE", "pe": "PE", "输出格式错误": "PE",
       "time limit exceeded": "TLE", "tle": "TLE", "时间超限": "TLE", "超时": "TLE",
       "memory limit exceeded": "MLE", "mle": "MLE", "内存超限": "MLE",
       "output limit exceeded": "OLE", "ole": "OLE",
       "partial": "PARTIAL", "部分正确": "PARTIAL"
     };
-    var order = [
-      /^(Accepted|AC|通过|已通过)$/i,
-      /^(Wrong Answer|WA|答案错误)$/i,
-      /^(Runtime Error|RE|运行时错误)$/i,
-      /^(Compile Error|CE|编译错误|编译失败)$/i,
-      /^(Presentation Error|PE|输出格式错误)$/i,
-      /^(Time Limit Exceeded|TLE|时间超限|超时)$/i,
-      /^(Memory Limit Exceeded|MLE|内存超限)$/i,
-      /^(Output Limit Exceeded|OLE)$/i,
-      /^(Partial|部分正确)$/i
-    ];
-    var raw = pickText(document, ["[class*='verdict']", "[class*='status']", ".status", "[data-verdict]"], function (v) {
-      return v.length <= 24;
-    });
-    if (!raw) {
-      for (var k = 0; k < order.length; k += 1) {
-        raw = findByPattern(document, order[k], 24);
-        if (raw) break;
+    // 优先取右侧信息卡的「评测状态」；洛谷部分通过时显示 Unaccepted（而非具体 TLE/WA）。
+    var overall = labelValue(/^(评测状态|判题状态|Status|Verdict)$/i, 40)
+      || pickText(document, ["[class*='verdict']", "[class*='status']", ".status", "[data-verdict]"], function (v) {
+        return v.length <= 24;
+      });
+    var counts = scrapeTestpointCounts();
+    var score = labelValue(/^(评测分数|得分|Score)$/i, 24);
+    var pointSummary = Object.keys(counts).filter(function (k) { return k !== "AC"; })
+      .map(function (k) { return k + "×" + counts[k]; }).join(",");
+
+    var mapped = overall ? (map[trim(overall).toLowerCase()] || null) : null;
+    var verdict = mapped;
+
+    // Unaccepted / PARTIAL / 抓不到明确状态时，从测试点判题结果推断主导失败类型。
+    if (!verdict || verdict === "UNKNOWN" || verdict === "PARTIAL") {
+      var fails = Object.keys(counts).filter(function (k) { return k !== "AC"; });
+      if (fails.length) {
+        var severity = { CE: 6, RE: 5, MLE: 4, TLE: 3, WA: 2, PE: 1, OLE: 1, UKE: 1 };
+        fails.sort(function (a, b) {
+          return (counts[b] - counts[a]) || ((severity[b] || 0) - (severity[a] || 0));
+        });
+        verdict = fails[0];
+      } else if (counts.AC) {
+        verdict = "PARTIAL";
+      } else {
+        verdict = "UNKNOWN";
       }
     }
-    if (!raw) return { verdict: "UNKNOWN", raw: null };
-    var key = trim(raw).toLowerCase();
-    return { verdict: map[key] || "UNKNOWN", raw: trim(raw) };
+
+    // 保留原始评测状态 + 测试点分布 + 分数，便于溯源。
+    var pieces = [];
+    if (overall) pieces.push(trim(overall));
+    if (pointSummary) pieces.push("测试点 " + pointSummary);
+    if (score && /^\d+(\.\d+)?$/.test(trim(score))) pieces.push("分数 " + trim(score));
+    return { verdict: verdict, raw: pieces.length ? pieces.join(" · ") : null };
   }
 
   function scrapeLanguage() {
-    var keywords = ["c++", "g++", "clang", "python", "pypy", "java", "kotlin", "go", "rust", "c#", "javascript", "node", "pascal", "ruby", "php"];
+    var fromLabel = labelValue(/^(编程语言|语言|Language)$/i, 60);
+    if (fromLabel) return fromLabel;
     return findByPattern(document, /^(.*(C\+\+|G\+\+|Clang|Python|PyPy|Java|Kotlin|Golang|Go|Rust|C#|JavaScript|Node|Pascal|Ruby|PHP).*)$/i, 40);
   }
 
   function scrapeSubmittedAt() {
     var timeEl = document.querySelector("time[datetime]");
-    if (timeEl && trim(timeEl.getAttribute("datetime"))) return trim(timeEl.getAttribute("datetime"));
-    return pickText(document, ["[class*='time']", "[class*='date']", "time"], function (v) {
-      return v.length <= 40 && /\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-:]\d{1,2}/.test(v);
-    });
+    if (timeEl && trim(timeEl.getAttribute("datetime"))) {
+      var iso = normalizeBeijingTime(trim(timeEl.getAttribute("datetime")));
+      if (iso) return iso;
+    }
+    var v = labelValue(/^(提交时间|提交于|Submit\s*Time)$/i, 60)
+      || pickText(document, ["[class*='time']", "[class*='date']", "time"], function (x) {
+        return x.length <= 40 && /\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}/.test(x);
+      })
+      || findByPattern(document, /\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?/, 40);
+    // 抓不到就返回 null（绝不把收录时刻当作提交时间上传）。
+    return normalizeBeijingTime(v);
   }
 
   function scrapeTags() {
@@ -135,13 +292,18 @@
     var nodes = document.querySelectorAll("[class*='tag'], .tag-list a, .tags a, [data-tag]");
     for (var i = 0; i < nodes.length && tags.length < 20; i += 1) {
       var text = trim(nodes[i].textContent);
-      if (text && text.length <= 30 && tags.indexOf(text) === -1) tags.push(text);
+      if (text && text.length <= 30 && !VERDICT_WORDS.test(text) && tags.indexOf(text) === -1) tags.push(text);
     }
     return tags;
   }
 
-  // 抓取源码：在多个候选容器里挑“最像代码”的一段（最长且含代码特征）。
-  function scrapeSource() {
+  // 抓取源码：优先取当前记录的内嵌数据（原始源码，不受标签页是否展开影响），
+  // 再退回到 DOM 候选容器（用户已点开「源代码」标签时可用）。
+  function scrapeSource(info) {
+    var fromContext = sourceFromContext(info);
+    if (fromContext) return fromContext;
+    var fromBridge = sourceFromBridge(info);
+    if (fromBridge) return fromBridge;
     var selectors = [
       "pre", "code",
       ".CodeMirror", ".cm-content", ".cm-line",
@@ -208,7 +370,43 @@
     return samples;
   }
 
-  function scrapeSubmission() {
+  // ---------- 界面统计快照（收藏前先采集并记录） ----------
+  // 只读当前记录页可见的统计信息：测试点判定分布、评测状态、分数、用时、内存、代码长度。
+  // 与收藏严格按「先统计、后收藏」顺序触发：统计结果作为 submission.stats 一并落盘，
+  // 由后端按提交 ID 唯一入库，保证每条提交只统计一次、不重复也不漏。
+  function scrapeStats() {
+    var counts = scrapeTestpointCounts();
+    var total = 0;
+    for (var k in counts) {
+      if (Object.prototype.hasOwnProperty.call(counts, k)) total += counts[k];
+    }
+    var score = labelValue(/^(评测分数|得分|Score)$/i, 24);
+    var timeUsed = labelValue(/^(用时|耗时|Time)$/i, 24);
+    var memory = labelValue(/^(内存|Memory)$/i, 24);
+    var codeLength = labelValue(/^(代码长度|Code Length)$/i, 24);
+    var status = labelValue(/^(评测状态|判题状态|Status|Verdict)$/i, 40);
+    return {
+      recorded_at: new Date().toISOString(),
+      source: "luogu-record-page",
+      status_raw: status || null,
+      score: /^\d+(\.\d+)?$/.test(trim(score)) ? Number(trim(score)) : null,
+      time_used: timeUsed || null,
+      memory: memory || null,
+      code_length: codeLength || null,
+      testpoints: { total: total, counts: counts }
+    };
+  }
+
+  // 记录当前界面统计：console 留痕 + 返回快照供收藏携带（不产生任何站外请求）。
+  function collectAndRecordStats() {
+    var stats = scrapeStats();
+    if (typeof console !== "undefined" && console.info) {
+      console.info("[题迹 CodeTrace] 收藏前已记录界面统计", JSON.stringify(stats));
+    }
+    return stats;
+  }
+
+  function scrapeSubmission(stats) {
     var info = pageInfo();
     if (info.kind === "unknown") {
       throw new Error("当前页面不是洛谷题面或记录页，无法收录。");
@@ -219,9 +417,9 @@
       throw new Error("抓不到题号：请确认页面已加载完成，或停留在题面 / 记录页再试。");
     }
 
-    var source = scrapeSource();
+    var source = scrapeSource(info);
     if (!source) {
-      throw new Error("抓不到源码：记录页的源代码尚未渲染，请等页面加载完成后再点收录。");
+      throw new Error("抓不到源码：页面内嵌数据里没有当前记录的源码，请刷新记录页，或点开记录页上方的「源代码」标签后再点收录。");
     }
 
     var verdictInfo = scrapeVerdict();
@@ -233,6 +431,8 @@
       verdict: verdictInfo.verdict,
       tags: scrapeTags()
     };
+    // 统计快照在收藏前已采集并记录，随提交一起落盘。
+    if (stats) submission.stats = stats;
     var name = scrapeProblemName();
     if (name) submission.problem_name = name;
     var language = scrapeLanguage();
@@ -337,8 +537,12 @@
       btn.disabled = true;
       btn.textContent = "抓取中…";
       try {
-        var submission = scrapeSubmission();
-        toast("抓取完成，正在推送到本机…", "ok", 1500);
+        // 严格顺序：① 先采集并记录当前界面统计 → ② 紧接着抓取并收藏推送。
+        // 按钮在整段流程中 disabled，杜绝重复点击导致的重复统计 / 重复归档。
+        var stats = collectAndRecordStats();
+        var submission = scrapeSubmission(stats);
+        var tp = stats.testpoints ? stats.testpoints.total : 0;
+        toast("已记录当前界面统计（测试点 " + tp + " 项），正在收藏…", "ok", 1600);
         postSubmission(submission).then(function (result) {
           var imp = result && result.import ? result.import : (result || {});
           var status = imp.status ? "（" + imp.status + "）" : "";

@@ -53,29 +53,80 @@ function shortSha(sha) {
   return String(sha).slice(0, 8);
 }
 
+const VERDICT_LABELS = {
+  AC: '通过', WA: '答案错误', RE: '运行错误', CE: '编译错误', PE: '格式错误',
+  TLE: '超时', MLE: '内存超限', OLE: '输出超限', PARTIAL: '部分通过', UNKNOWN: '未知结果'
+};
+// 每个判题结果只派生一个中文标签（TLE 只打「超时」，不再重复英文缩写）
+const AUTO_VERDICT_TAGS = {
+  AC: [], WA: ['答案错误'], RE: ['运行错误'], CE: ['编译错误'],
+  PE: ['格式错误'], TLE: ['超时'], MLE: ['内存超限'],
+  OLE: ['输出超限'], PARTIAL: ['部分通过'], UNKNOWN: []
+};
+const TAG_KINDS = { problem: '题目标签', custom: '自定义', verdict: '判题结果' };
+
 function verdictClass(v) {
   const x = String(v || '').toUpperCase();
   if (x === 'AC') return 'v-ac';
   if (x === 'WA') return 'v-wa';
-  if (x === 'RE' || x === 'TLE' || x === 'MLE' || x === 'OLE') return 'v-re';
+  if (x === 'TLE' || x === 'MLE' || x === 'OLE') return 'v-tle';
+  if (x === 'RE') return 'v-re';
   if (x === 'CE') return 'v-ce';
   if (x === 'UNVERIFIED') return 'v-unverified';
   return 'v-other';
 }
 
 const VERDICT_COLORS = {
-  AC: '#15803d', WA: '#b91c1c', RE: '#b45309', TLE: '#b45309', MLE: '#b45309',
-  OLE: '#b45309', CE: '#64748b', PE: '#2563eb', PARTIAL: '#0f766e', UNKNOWN: '#94a3b8'
+  AC: '#15803d', WA: '#b91c1c', RE: '#b45309', TLE: '#d97706', MLE: '#d97706',
+  OLE: '#d97706', CE: '#dc2626', PE: '#2563eb', PARTIAL: '#0f766e', UNKNOWN: '#94a3b8'
 };
 function verdictColor(v) { return VERDICT_COLORS[String(v || '').toUpperCase()] || '#2563eb'; }
 
-function verdictBadge(v) {
-  return `<span class="verdict ${verdictClass(v)}">${esc(v || '—')}</span>`;
+function verdictLabel(v) {
+  const x = String(v || '').toUpperCase();
+  return VERDICT_LABELS[x] || x || '—';
 }
 
-function tagChips(tags) {
-  if (!Array.isArray(tags) || !tags.length) return '<span class="faint">无标签</span>';
-  return `<span class="tag-list">${tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</span>`;
+function verdictBadge(v, showLabel = true) {
+  const x = String(v || '').toUpperCase();
+  const label = showLabel && VERDICT_LABELS[x] ? `<span class="v-label">${esc(VERDICT_LABELS[x])}</span>` : '';
+  return `<span class="verdict ${verdictClass(x)}" title="${esc(x)} · ${esc(verdictLabel(x))}">${esc(x || '—')}${label}</span>`;
+}
+
+function verdictTags(v) {
+  return AUTO_VERDICT_TAGS[String(v || '').toUpperCase()] || [];
+}
+
+function tagChips(tags, opts = {}) {
+  const list = Array.isArray(tags) ? tags : [];
+  // 手动展示时可指定 clickable：点击标签直接进入按标签筛选的时间线。
+  if (!list.length) return '<span class="faint">无标签</span>';
+  return `<span class="tag-list">${list.map(t => {
+    const name = String(t);
+    return opts.clickable
+      ? `<button type="button" class="tag tag-link" data-tag="${esc(name)}" title="按此标签筛选">${esc(name)}</button>`
+      : `<span class="tag">${esc(name)}</span>`;
+  }).join('')}</span>`;
+}
+
+function itemAllTags(it) {
+  if (Array.isArray(it && it.all_tags) && it.all_tags.length) return it.all_tags;
+  return mergeClientTags(it && it.tags, it && it.custom_tags, it && it.verdict);
+}
+
+function mergeClientTags(problemTags, customTags, verdict) {
+  const seen = new Set(); const out = [];
+  for (const grp of [problemTags || [], customTags || [], verdictTags(verdict)]) {
+    for (const raw of grp) {
+      const t = String(raw || '').trim();
+      if (t && !seen.has(t)) { seen.add(t); out.push(t); }
+    }
+  }
+  return out;
+}
+
+function isVerdictTag(name, verdict) {
+  return verdictTags(verdict).includes(name);
 }
 
 function optionsHtml(values, current) {
@@ -222,7 +273,8 @@ function diffHtml(diff) {
 const state = {
   health: null,
   overview: null,
-  timeline: { verdict: '', platform: '', q: '', limit: 200, select: false },
+  timeline: { verdict: '', platform: '', q: '', tag: '', limit: 200, select: false },
+  tags: [],
   selected: new Set(),
   visibleIds: [],
   trashIds: [],
@@ -237,7 +289,10 @@ function parseRoute() {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(p => {
     try { return decodeURIComponent(p); } catch (_) { return p; }
   });
-  if (!parts.length) return { name: 'timeline' };
+  if (!parts.length) {
+    const tag = new URLSearchParams((location.hash.split('?')[1] || '')).get('tag') || '';
+    return { name: 'timeline', tag };
+  }
   if (parts[0] === 'stats') return { name: 'stats' };
   if (parts[0] === 'sync') return { name: 'sync' };
   if (parts[0] === 'trash') return { name: 'trash' };
@@ -296,7 +351,10 @@ async function route() {
   state.selected.clear();
   state.trashSelected.clear();
   try {
-    if (r.name === 'timeline') await renderTimeline();
+    if (r.name === 'timeline') {
+      if (r.tag !== undefined) state.timeline.tag = r.tag;
+      await renderTimeline();
+    }
     else if (r.name === 'stats') await renderStats();
     else if (r.name === 'sync') await renderSync();
     else if (r.name === 'trash') await renderTrash();
@@ -308,6 +366,36 @@ async function route() {
 }
 
 /* ============================== 提交时间线 ============================== */
+
+async function loadTags() {
+  try {
+    const res = await api.get('/api/tags');
+    state.tags = Array.isArray(res.items) ? res.items : [];
+  } catch (_) { state.tags = []; }
+}
+
+function renderTagQuickbar() {
+  const bar = $('#tag-quickbar');
+  if (!bar) return;
+  const active = state.timeline.tag || '';
+  const tags = state.tags || [];
+  if (!tags.length) { bar.innerHTML = ''; return; }
+  // 分组：判题结果（编译错误/超时优先）→ 自定义 → 题目标签
+  const verdictOrder = ['编译错误', '超时', '答案错误', '运行错误', '内存超限', '输出超限', '格式错误', '部分通过'];
+  const kindOf = t => (t.kinds || []).includes('verdict') ? 'verdict' : (t.kinds || []).includes('custom') ? 'custom' : 'problem';
+  const groups = { verdict: [], custom: [], problem: [] };
+  tags.forEach(t => groups[kindOf(t)].push(t));
+  groups.verdict.sort((a, b) => {
+    const ia = verdictOrder.indexOf(a.tag); const ib = verdictOrder.indexOf(b.tag);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || b.count - a.count;
+  });
+  const chipHtml = (t, cls) => `<button type="button" class="tag-chip ${cls}${active === t.tag ? ' active' : ''}" data-tag="${esc(t.tag)}" title="${esc(TAG_KINDS[kindOf(t)] || '')} · ${t.count} 条">${esc(t.tag)}<span class="tag-chip-count">${t.count}</span></button>`;
+  const sections = [];
+  if (groups.verdict.length) sections.push(`<span class="tag-group-label">判题结果</span>${groups.verdict.slice(0, 14).map(t => chipHtml(t, 'kind-verdict')).join('')}`);
+  if (groups.custom.length) sections.push(`<span class="tag-group-label">自定义</span>${groups.custom.slice(0, 20).map(t => chipHtml(t, 'kind-custom')).join('')}`);
+  if (groups.problem.length) sections.push(`<span class="tag-group-label">题目标签</span>${groups.problem.slice(0, 30).map(t => chipHtml(t, 'kind-problem')).join('')}`);
+  bar.innerHTML = `<span class="tag-quickbar-title">按标签筛选</span>${active ? `<button type="button" class="tag-chip kind-clear" data-tag="${esc(active)}">清除「${esc(active)}」×</button>` : ''}<div class="tag-quickbar-chips">${sections.join('<span class="tag-sep"></span>')}</div>`;
+}
 
 async function renderTimeline() {
   const selectMode = !!state.timeline.select;
@@ -326,12 +414,18 @@ async function renderTimeline() {
       <div class="filter-bar">
         <label class="field">Verdict
           <select id="f-verdict">${optionsHtml([
-            ['', '全部'], ['AC', 'AC'], ['WA', 'WA'], ['RE', 'RE'], ['TLE', 'TLE'],
-            ['MLE', 'MLE'], ['CE', 'CE'], ['PE', 'PE'], ['PARTIAL', 'PARTIAL'], ['UNKNOWN', 'UNKNOWN']
+            ['', '全部'], ['AC', 'AC 通过'], ['WA', 'WA 答案错误'], ['CE', 'CE 编译错误'],
+            ['TLE', 'TLE 超时'], ['RE', 'RE 运行错误'], ['MLE', 'MLE 内存超限'],
+            ['OLE', 'OLE 输出超限'], ['PE', 'PE 格式错误'], ['PARTIAL', 'PARTIAL 部分通过'],
+            ['UNKNOWN', 'UNKNOWN 未知']
           ], state.timeline.verdict)}</select>
         </label>
         <label class="field">平台
           <select id="f-platform"></select>
+        </label>
+        <label class="field grow">标签
+          <input id="f-tag" type="text" list="tag-options" placeholder="输入或点选下方标签，如 编译错误 / 超时 / greedy" value="${esc(state.timeline.tag)}">
+          <datalist id="tag-options">${state.tags.map(t => `<option value="${esc(t.tag)}">${esc(t.tag)}（${t.count}）</option>`).join('')}</datalist>
         </label>
         <label class="field grow">搜索
           <input id="f-q" type="search" placeholder="题号 / 题名 / 提交 ID" value="${esc(state.timeline.q)}">
@@ -342,6 +436,7 @@ async function renderTimeline() {
         <button class="btn btn-primary" id="f-apply">筛选</button>
         <button class="btn" id="f-reset">重置</button>
       </div>
+      <div class="tag-quickbar" id="tag-quickbar"></div>
     </div>
     <div id="timeline-body"><div class="state-card">正在加载提交…</div></div>
   </div>`);
@@ -356,9 +451,13 @@ async function renderTimeline() {
   const psel = $('#f-platform');
   if (psel) psel.innerHTML = optionsHtml([['', '全部']].concat(platforms), state.timeline.platform);
 
+  await loadTags();
+  renderTagQuickbar();
+
   const apply = () => {
     state.timeline.verdict = $('#f-verdict').value;
     state.timeline.platform = $('#f-platform').value;
+    state.timeline.tag = $('#f-tag').value.trim();
     state.timeline.q = $('#f-q').value.trim();
     state.timeline.limit = Number($('#f-limit').value) || 200;
     state.selected.clear();
@@ -366,8 +465,21 @@ async function renderTimeline() {
   };
   $('#f-apply').addEventListener('click', apply);
   $('#f-q').addEventListener('keydown', e => { if (e.key === 'Enter') apply(); });
+  $('#f-tag').addEventListener('keydown', e => { if (e.key === 'Enter') apply(); });
+  $('#f-tag').addEventListener('change', apply);
+  $('#tag-quickbar').addEventListener('click', e => {
+    const chip = e.target.closest('button[data-tag]');
+    if (!chip) return;
+    const name = chip.dataset.tag || '';
+    state.timeline.tag = state.timeline.tag === name ? '' : name;
+    const el = $('#f-tag');
+    if (el) el.value = state.timeline.tag;
+    renderTagQuickbar();
+    state.selected.clear();
+    loadTimeline();
+  });
   $('#f-reset').addEventListener('click', () => {
-    state.timeline = { verdict: '', platform: '', q: '', limit: 200 };
+    state.timeline = { verdict: '', platform: '', q: '', tag: '', limit: 200 };
     state.selected.clear();
     renderTimeline();
   });
@@ -403,6 +515,19 @@ async function renderTimeline() {
     if (delBtn) { deleteSelected(delBtn); return; }
     const blBtn = e.target.closest('#bl-selected');
     if (blBtn) { blacklistSelected(blBtn); return; }
+    const tagBtn = e.target.closest('button[data-tag]');
+    if (tagBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const name = tagBtn.dataset.tag || '';
+      state.timeline.tag = name;
+      const el = $('#f-tag');
+      if (el) el.value = name;
+      renderTagQuickbar();
+      state.selected.clear();
+      loadTimeline();
+      return;
+    }
     if (state.timeline.select) {
       const card = e.target.closest('.sub-card');
       if (card) {
@@ -514,6 +639,7 @@ async function loadTimeline() {
       verdict: state.timeline.verdict,
       platform: state.timeline.platform,
       q: state.timeline.q,
+      tag: state.timeline.tag,
       limit: state.timeline.limit
     }));
   } catch (e) {
@@ -577,7 +703,7 @@ async function loadTimeline() {
             <span>${esc(fmtDateTime(it.submitted_at))}</span>
             ${it.duration_ms ? `<span>${esc(fmtMs(it.duration_ms))}</span>` : ''}
           </div>
-          <div style="margin-top:7px">${tagChips(it.tags)}</div>
+          <div style="margin-top:7px">${tagChips(itemAllTags(it), { clickable: true })}</div>
         </div>
         <div class="sub-card-side">${selectMode ? '点击选择' : '查看详情 →'}</div>
       </div>
@@ -869,6 +995,7 @@ async function renderStats() {
     <div>${verdictBadge(k)}</div>
     <div class="bar-track"><div class="bar-fill" style="width:${Math.round((Number(dist[k]) / maxVerdict) * 100)}%;background:${verdictColor(k)}"></div></div>
     <div class="bar-count">${esc(dist[k])}</div>
+    ${verdictTags(k).length ? `<a class="bar-tag-link" href="#/?tag=${encodeURIComponent(verdictTags(k)[0])}" title="查看所有 ${esc(verdictTags(k)[0])} 提交">查找 →</a>` : ''}
   </div>`).join('') : '<div class="hint">暂无 verdict 数据</div>';
 
   const monthly = Array.isArray(s.monthly) ? s.monthly : [];
@@ -883,7 +1010,7 @@ async function renderStats() {
   const tagTable = tagRows.length ? `<div class="table-wrap"><table class="data">
     <thead><tr><th>标签</th><th style="text-align:right">提交</th><th style="text-align:right">AC</th><th style="text-align:right">失败</th><th style="text-align:right">失败率</th></tr></thead>
     <tbody>${tagRows.map(r => `<tr>
-      <td><span class="tag">${esc(r.tag)}</span></td>
+      <td><a class="tag tag-link" href="#/?tag=${encodeURIComponent(r.tag)}" title="查看此标签下的全部提交">${esc(r.tag)}</a></td>
       <td class="num">${esc(r.total)}</td><td class="num">${esc(r.accepted)}</td><td class="num">${esc(r.failed)}</td>
       <td class="num ${Number(r.fail_rate) >= 0.5 ? 'rate-high' : 'rate-low'}">${esc(fmtPct(r.fail_rate))}</td>
     </tr>`).join('')}</tbody></table></div>` : '<div class="hint">暂无标签统计</div>';
@@ -903,6 +1030,16 @@ async function renderStats() {
     ? Object.keys(platforms).map(k => `${esc(k)} ${esc(platforms[k])}`).join(' · ')
     : '—';
 
+  // 收藏前记录的界面统计聚合（测试点分布），按提交去重，不重复不漏。
+  const tpStats = s.testpoint_stats || {};
+  const tpKeys = Object.keys(tpStats);
+  const tpTotal = Number(s.testpoint_total) || 0;
+  const tpCovered = Number(s.stats_covered_submissions) || 0;
+  const tpHtml = tpKeys.length
+    ? `<div class="tp-summary">${tpKeys.map(k => `<span class="tp-item">${verdictBadge(k, false)} <strong>${esc(tpStats[k])}</strong></span>`).join('')}</div>
+       <div class="hint" style="margin-top:8px">共 ${esc(tpTotal)} 个测试点，来自 ${esc(tpCovered)} 条已记录界面统计的提交（每条只计一次）</div>`
+    : '<div class="hint">暂无界面测试点统计：收藏洛谷记录时会先采集并记录当前界面的测试点分布</div>';
+
   setMain(`<div class="page">
     <div class="page-head">
       <div><h1>错误统计</h1><div class="subtitle">基于本地索引聚合 · 平台：${platformText}</div></div>
@@ -916,6 +1053,7 @@ async function renderStats() {
       <div class="card stat-card"><div class="label">未攻克题目</div><div class="value">${esc(unsolved.length)}</div><div class="foot">最近一次提交仍未 AC</div></div>
     </div>
     <div class="card"><div class="card-head"><div class="card-title">Verdict 分布</div></div>${bars}</div>
+    <div class="card"><div class="card-head"><div class="card-title">界面测试点统计</div><div class="hint">收藏前采集并记录</div></div>${tpHtml}</div>
     <div class="card"><div class="card-head"><div class="card-title">月度提交量</div><div class="hint">纯 CSS 柱状图</div></div>${monthBars}</div>
     <div class="card"><div class="card-head"><div class="card-title">标签失败率</div><div class="hint">按失败率降序，最多 30 项</div></div>${tagTable}</div>
     <div class="card"><div class="card-head"><div class="card-title">未攻克题目</div><div class="hint">最多 30 项</div></div>${unsolvedHtml}</div>
@@ -956,6 +1094,7 @@ async function renderDetail(id, tab) {
           ${d.attempt_index ? `<span class="attempt-badge">第 ${esc(d.attempt_index)} 次尝试</span>` : ''}
         </div>
         <div class="subtitle">${esc(fmtDateTime(d.submitted_at))}${d.time_source === 'manual' ? '（时间已校正）' : ''} · ${esc(d.language || '语言未知')} · commit ${esc(shortSha(d.git_commit))}</div>
+        <div style="margin-top:8px">${tagChips(itemAllTags(d), { clickable: true })}</div>
       </div>
       <div class="actions"><a class="btn btn-sm" href="#/">返回列表</a></div>
     </div>
@@ -990,6 +1129,36 @@ async function renderDetail(id, tab) {
         }, '保存中…');
       });
     }
+    const tagAddBtn = $('#tag-add-btn');
+    const tagAddInput = $('#tag-add-input');
+    const submitTag = async () => {
+      if (!tagAddBtn || !tagAddInput) return;
+      const name = tagAddInput.value.trim();
+      if (!name) { showPageAlert('warn', '请输入标签名'); return; }
+      busy(tagAddBtn, async () => {
+        const res = await api.post(`/api/submissions/${encodeURIComponent(id)}/tags`, { add: [name] });
+        tagAddInput.value = '';
+        delete state.detailCache[id];
+        showPageAlert('success', `已添加标签「${name}」`);
+        await loadTags();
+        await renderDetail(id, 'meta');
+      }, '保存中…');
+    };
+    if (tagAddBtn) tagAddBtn.addEventListener('click', submitTag);
+    if (tagAddInput) tagAddInput.addEventListener('keydown', e => { if (e.key === 'Enter') submitTag(); });
+    const tagEditor = $('#tag-editor-current');
+    if (tagEditor) tagEditor.addEventListener('click', e => {
+      const del = e.target.closest('button[data-remove-tag]');
+      if (!del) return;
+      const name = del.dataset.removeTag;
+      busy(del, async () => {
+        await api.post(`/api/submissions/${encodeURIComponent(id)}/tags`, { remove: [name] });
+        delete state.detailCache[id];
+        showPageAlert('success', `已移除标签「${name}」`);
+        await loadTags();
+        await renderDetail(id, 'meta');
+      }, '移除中…');
+    });
   }
 }
 
@@ -1023,8 +1192,25 @@ function metaTabHtml(d) {
     ['耗时', fmtMs(d.duration_ms)],
     ['上一次提交', d.previous_id], ['标签', Array.isArray(d.tags) ? d.tags.join(', ') : '']
   ];
+  // 收藏前采集并记录的界面统计快照（测试点分布、分数、评测状态等）。
+  const snap = d.stats || {};
+  const tp = snap.testpoints || {};
+  const tpCounts = tp.counts || {};
+  const tpText = Object.keys(tpCounts).map(k => `${k} ×${tpCounts[k]}`).join(' · ');
+  const statRows = [
+    ['评测状态（原始）', snap.status_raw], ['评测分数', snap.score],
+    ['测试点', tpText ? `${tp.total || 0} 项：${tpText}` : ''],
+    ['用时', snap.time_used], ['内存', snap.memory], ['代码长度', snap.code_length],
+    ['统计记录时间', snap.recorded_at ? fmtDateTime(snap.recorded_at) : '']
+  ].filter(r => r[1] !== null && r[1] !== undefined && r[1] !== '');
+  const statsHtml = statRows.length ? `<div class="card" style="margin-top:18px;background:var(--surface-soft)">
+      <div class="card-head"><div><div class="card-title">界面统计快照</div>
+      <div class="hint">收藏前先采集并记录当前界面的统计情况，随提交一起落盘，按提交去重</div></div></div>
+      <div class="kv-grid">${statRows.map(r => `<div class="kv"><div class="k">${esc(r[0])}</div><div class="v">${esc(r[1])}</div></div>`).join('')}</div>
+    </div>` : '';
   return `<h2 style="margin-bottom:10px">元数据</h2>
     <div class="kv-grid">${rows.map(r => `<div class="kv"><div class="k">${esc(r[0])}</div><div class="v">${esc(r[1] === null || r[1] === undefined || r[1] === '' ? '—' : r[1])}</div></div>`).join('')}</div>
+    ${statsHtml}
     <div class="card" style="margin-top:18px;background:var(--surface-soft)">
       <div class="card-head">
         <div><div class="card-title">校正提交时间</div>
@@ -1038,8 +1224,44 @@ function metaTabHtml(d) {
       </div>
       <div class="hint" style="margin-top:8px">当前来源：${esc(timeSourceLabel(d.time_source))}</div>
     </div>
+    <div class="card" style="margin-top:18px;background:var(--surface-soft)">
+      <div class="card-head">
+        <div><div class="card-title">标签管理</div>
+        <div class="hint">判题结果（CE / TLE 等）与题目标签会自动显示；这里可添加自定义标签，方便按标签查找。所有标签随 Git 仓库保存，换设备不丢失。</div></div>
+      </div>
+      <div class="tag-editor-current" id="tag-editor-current">${tagEditorChipsHtml(d)}</div>
+      <div class="filter-bar" style="margin-top:10px">
+        <label class="field grow">添加自定义标签
+          <input id="tag-add-input" type="text" placeholder="输入标签名，回车或点添加，如：需复盘 / 二分 / 树状数组">
+        </label>
+        <button class="btn btn-primary" id="tag-add-btn">添加标签</button>
+      </div>
+      <div class="hint" style="margin-top:8px">点击上方「自定义」标签右侧的 × 可移除；判题与题目标签自动派生，无需手动维护。</div>
+    </div>
     <h3 style="margin:16px 0 8px">原始 JSON</h3>
     <pre class="raw">${esc(JSON.stringify(d, null, 2))}</pre>`;
+}
+
+function tagEditorChipsHtml(d) {
+  const all = itemAllTags(d);
+  const custom = Array.isArray(d.custom_tags) ? d.custom_tags : [];
+  const vTags = verdictTags(d.verdict);
+  const problem = Array.isArray(d.tags) ? d.tags : [];
+  const chip = (name, kind, removable) => {
+    const kindLabel = TAG_KINDS[kind] || '';
+    const del = removable
+      ? ` <button type="button" class="tag-del" data-remove-tag="${esc(name)}" title="移除此标签">×</button>`
+      : '';
+    return `<span class="tag tag-kind-${kind}" title="${esc(kindLabel)}">${esc(name)}${del}</span>`;
+  };
+  const parts = [];
+  all.forEach(name => {
+    const kind = custom.includes(name) ? 'custom' : vTags.includes(name) ? 'verdict' : 'problem';
+    parts.push(chip(name, kind, kind === 'custom'));
+  });
+  return parts.length
+    ? `<div class="tag-list"><span class="hint" style="margin-right:4px">当前标签：</span>${parts.join('')}</div>`
+    : '<div class="hint">暂无标签</div>';
 }
 
 function toLocalInput(iso) {

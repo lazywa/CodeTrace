@@ -21,6 +21,20 @@
         "*://luogu.com.cn/problem/*/*",
         "*://luogu.com.cn/record/*"
       ],
+      "js": ["content/luogu-bridge.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "*://www.luogu.com.cn/problem/*",
+        "*://www.luogu.com.cn/problem/*/*",
+        "*://www.luogu.com.cn/record/*",
+        "*://luogu.com.cn/problem/*",
+        "*://luogu.com.cn/problem/*/*",
+        "*://luogu.com.cn/record/*"
+      ],
       "js": ["content/luogu.js"],
       "run_at": "document_idle",
       "all_frames": false

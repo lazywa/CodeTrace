@@ -234,6 +234,57 @@ class GitStore:
         submission.git_commit = sha
         return sha
 
+    def tag_submission(
+        self, submission: Submission, previous_path: str = "", note: str = ""
+    ) -> str:
+        """Re-archive one submission to persist custom tags (append-only commit).
+
+        Source code and submitted_at stay untouched; only `custom_tags` in the embedded
+        metadata changes. The commit itself is stamped `now` so the log stays append-only.
+        """
+        self._ensure_repo()
+        ext = extension_for_language(submission.language)
+        stamp = submission.submitted_at.astimezone().strftime("%Y-%m-%d_%H%M%S")
+        relative_dir = Path(submission.platform) / safe_component(submission.problem_id)
+        # 每次标签编辑用唯一后缀，保证连续编辑也能产生新的 Git blob/commit，
+        # 否则有源码的提交（标签只在 commit meta）会因工作区无变化而提交失败。
+        edit_token = datetime.now().astimezone().strftime("%Y%m%d%H%M%S%f")
+        suffix = self._safe_suffix(submission.id) + f"_tags_{edit_token}"
+        if submission.source_available:
+            relative = relative_dir / f"{stamp}_{suffix}.{ext}"
+            full = self.repo / relative
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_bytes(submission.source_code.encode("utf-8"))
+        else:
+            relative = relative_dir / f"{stamp}_{suffix}.meta.json"
+            full = self.repo / relative
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_text(
+                json.dumps(submission.to_dict(), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+                newline="\n",
+            )
+        rel_posix = relative.as_posix()
+        submission.raw = dict(submission.raw)
+        submission.raw["source_path"] = rel_posix
+        submission.raw["source_available"] = submission.source_available
+        meta = submission.to_meta(rel_posix)
+        meta["tagged"] = True
+        if previous_path:
+            meta["previous_path"] = previous_path
+        tags_text = "、".join(submission.custom_tags) if submission.custom_tags else "（清空）"
+        subject = f"edit: {submission.platform}/{submission.problem_id} 标签 → {tags_text}"
+        message = subject + "\n\n" + commit_body(meta, note or "手动编辑标签")
+        self._git(["add", "--", rel_posix])
+        if previous_path and previous_path != rel_posix:
+            self._git(["rm", "--quiet", "--ignore-unmatch", "--", previous_path], check=False)
+        stamp_env = datetime.now().astimezone().isoformat(timespec="seconds")
+        env = {"GIT_AUTHOR_DATE": stamp_env, "GIT_COMMITTER_DATE": stamp_env}
+        self._git(["commit", "--quiet", "-m", message], env_extra=env)
+        sha = self._git(["rev-parse", "HEAD"]).stdout.strip()
+        submission.git_commit = sha
+        return sha
+
     # ---------- 黑名单：题目级永久屏蔽，写入仓库以便随数据一起迁移 ----------
 
     BLACKLIST_FILE = ".codetrace/blacklist.json"

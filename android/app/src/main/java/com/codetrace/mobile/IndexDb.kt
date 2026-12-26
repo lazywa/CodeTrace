@@ -21,10 +21,23 @@ class IndexDb(ctx: Context) {
                 problem_name TEXT NOT NULL, language TEXT NOT NULL,
                 source_code TEXT NOT NULL DEFAULT '', verdict TEXT NOT NULL,
                 submitted_at TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
+                custom_tags TEXT NOT NULL DEFAULT '[]',
                 git_commit TEXT NOT NULL DEFAULT '', raw_verdict TEXT,
                 duration_ms INTEGER, memory_bytes INTEGER,
-                raw TEXT NOT NULL DEFAULT '{}', import_hash TEXT NOT NULL DEFAULT '')"""
+                raw TEXT NOT NULL DEFAULT '{}', import_hash TEXT NOT NULL DEFAULT '',
+                stats TEXT NOT NULL DEFAULT '{}')"""
         )
+        val cols = db.rawQuery("PRAGMA table_info(submissions)", null).use { c ->
+            val set = mutableSetOf<String>()
+            while (c.moveToNext()) set.add(c.getString(c.getColumnIndexOrThrow("name")))
+            set
+        }
+        if ("custom_tags" !in cols) {
+            db.execSQL("ALTER TABLE submissions ADD COLUMN custom_tags TEXT NOT NULL DEFAULT '[]'")
+        }
+        if ("stats" !in cols) {
+            db.execSQL("ALTER TABLE submissions ADD COLUMN stats TEXT NOT NULL DEFAULT '{}'")
+        }
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sub_problem ON submissions(platform, problem_id, submitted_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sub_verdict ON submissions(verdict)")
         db.execSQL(
@@ -48,23 +61,68 @@ class IndexDb(ctx: Context) {
 
     private val visible = "NOT EXISTS (SELECT 1 FROM blacklist b WHERE b.platform=submissions.platform AND b.problem_id=submissions.problem_id)"
 
-    private fun rowToJson(c: Cursor): JSONObject = U.obj(
-        "id" to c.getString(c.getColumnIndexOrThrow("id")),
-        "platform" to c.getString(c.getColumnIndexOrThrow("platform")),
-        "problem_id" to c.getString(c.getColumnIndexOrThrow("problem_id")),
-        "problem_name" to c.getString(c.getColumnIndexOrThrow("problem_name")),
-        "language" to c.getString(c.getColumnIndexOrThrow("language")),
-        "source_code" to c.getString(c.getColumnIndexOrThrow("source_code")),
-        "verdict" to c.getString(c.getColumnIndexOrThrow("verdict")),
-        "submitted_at" to c.getString(c.getColumnIndexOrThrow("submitted_at")),
-        "tags" to U.array(c.getString(c.getColumnIndexOrThrow("tags"))),
-        "git_commit" to c.getString(c.getColumnIndexOrThrow("git_commit")),
-        "raw_verdict" to c.getString(c.getColumnIndexOrThrow("raw_verdict")),
-        "duration_ms" to c.getInt(c.getColumnIndexOrThrow("duration_ms")),
-        "memory_bytes" to c.getInt(c.getColumnIndexOrThrow("memory_bytes")),
-        "raw" to U.obj(c.getString(c.getColumnIndexOrThrow("raw"))),
-        "import_hash" to c.getString(c.getColumnIndexOrThrow("import_hash"))
-    )
+    companion object {
+        val VERDICT_LABELS = mapOf(
+            "AC" to "通过", "WA" to "答案错误", "RE" to "运行错误", "CE" to "编译错误",
+            "PE" to "格式错误", "TLE" to "超时", "MLE" to "内存超限",
+            "OLE" to "输出超限", "PARTIAL" to "部分通过", "UNKNOWN" to "未知结果"
+        )
+        // 每个判题结果只派生一个中文标签（TLE 只打「超时」等，不再重复英文缩写）
+        val AUTO_VERDICT_TAGS: Map<String, List<String>> = mapOf(
+            "AC" to emptyList(), "WA" to listOf("答案错误"),
+            "RE" to listOf("运行错误"), "CE" to listOf("编译错误"),
+            "PE" to listOf("格式错误"), "TLE" to listOf("超时"),
+            "MLE" to listOf("内存超限"), "OLE" to listOf("输出超限"),
+            "PARTIAL" to listOf("部分通过"), "UNKNOWN" to emptyList()
+        )
+        fun verdictTags(verdict: String): List<String> =
+            AUTO_VERDICT_TAGS[verdict.trim().uppercase()] ?: emptyList()
+
+        fun mergeTags(problem: List<String>, custom: List<String>, verdict: String): List<String> {
+            val seen = mutableSetOf<String>()
+            val out = mutableListOf<String>()
+            for (group in listOf(problem, custom, verdictTags(verdict))) {
+                for (raw in group) {
+                    val t = raw.trim()
+                    if (t.isNotEmpty() && seen.add(t)) out.add(t)
+                }
+            }
+            return out
+        }
+    }
+
+    private fun colText(c: Cursor, name: String): String =
+        if (c.columnNames.contains(name)) c.getString(c.getColumnIndexOrThrow(name)) else "[]"
+
+    private fun rowToJson(c: Cursor): JSONObject {
+        val verdict = c.getString(c.getColumnIndexOrThrow("verdict"))
+        val tags = U.strings(U.array(c.getString(c.getColumnIndexOrThrow("tags"))))
+        val custom = U.strings(U.array(colText(c, "custom_tags")))
+        val vTags = verdictTags(verdict)
+        val out = U.obj(
+            "id" to c.getString(c.getColumnIndexOrThrow("id")),
+            "platform" to c.getString(c.getColumnIndexOrThrow("platform")),
+            "problem_id" to c.getString(c.getColumnIndexOrThrow("problem_id")),
+            "problem_name" to c.getString(c.getColumnIndexOrThrow("problem_name")),
+            "language" to c.getString(c.getColumnIndexOrThrow("language")),
+            "source_code" to c.getString(c.getColumnIndexOrThrow("source_code")),
+            "verdict" to verdict,
+            "verdict_label" to (VERDICT_LABELS[verdict.uppercase()] ?: verdict),
+            "verdict_tags" to JSONArray().apply { vTags.forEach { put(it) } },
+            "submitted_at" to c.getString(c.getColumnIndexOrThrow("submitted_at")),
+            "tags" to JSONArray().apply { tags.forEach { put(it) } },
+            "custom_tags" to JSONArray().apply { custom.forEach { put(it) } },
+            "all_tags" to JSONArray().apply { mergeTags(tags, custom, verdict).forEach { put(it) } },
+            "git_commit" to c.getString(c.getColumnIndexOrThrow("git_commit")),
+            "raw_verdict" to c.getString(c.getColumnIndexOrThrow("raw_verdict")),
+            "duration_ms" to c.getInt(c.getColumnIndexOrThrow("duration_ms")),
+            "memory_bytes" to c.getInt(c.getColumnIndexOrThrow("memory_bytes")),
+            "raw" to U.obj(c.getString(c.getColumnIndexOrThrow("raw"))),
+            "import_hash" to c.getString(c.getColumnIndexOrThrow("import_hash")),
+            "stats" to U.obj(colText(c, "stats"))
+        )
+        return out
+    }
 
     fun upsert(s: JSONObject) {
         val values = android.content.ContentValues().apply {
@@ -81,12 +139,18 @@ class IndexDb(ctx: Context) {
                 if (tags != null) for (i in 0 until tags.length()) arr.put(tags.optString(i))
                 arr.toString()
             })
+            put("custom_tags", JSONArray().let { arr ->
+                val tags = s.optJSONArray("custom_tags")
+                if (tags != null) for (i in 0 until tags.length()) arr.put(tags.optString(i))
+                arr.toString()
+            })
             put("git_commit", s.optString("git_commit"))
             put("raw_verdict", s.optString("raw_verdict", ""))
             put("duration_ms", s.optInt("duration_ms", 0))
             put("memory_bytes", s.optInt("memory_bytes", 0))
             put("raw", s.optJSONObject("raw")?.toString() ?: "{}")
             put("import_hash", s.optString("import_hash"))
+            put("stats", s.optJSONObject("stats")?.toString() ?: "{}")
         }
         db.insertWithOnConflict("submissions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -97,7 +161,12 @@ class IndexDb(ctx: Context) {
             "RUNTIME_ERROR" to "RE", "COMPILATION_ERROR" to "CE",
             "PRESENTATION_ERROR" to "PE", "TIME_LIMIT_EXCEEDED" to "TLE",
             "MEMORY_LIMIT_EXCEEDED" to "MLE", "OUTPUT_LIMIT_EXCEEDED" to "OLE",
-            "CHALLENGED" to "WA", "PARTIAL" to "PARTIAL"
+            "CHALLENGED" to "WA", "PARTIAL" to "PARTIAL",
+            "通过" to "AC", "已通过" to "AC", "答案错误" to "WA", "错误" to "WA",
+            "编译错误" to "CE", "编译失败" to "CE", "编译出错" to "CE",
+            "运行错误" to "RE", "运行时错误" to "RE", "格式错误" to "PE",
+            "时间超限" to "TLE", "超时" to "TLE", "内存超限" to "MLE",
+            "内存超出" to "MLE", "输出超限" to "OLE", "部分通过" to "PARTIAL"
         )
         val upper = v.trim().uppercase()
         return map[upper] ?: if (upper in setOf("AC", "WA", "RE", "CE", "PE", "TLE", "MLE", "OLE", "PARTIAL", "UNKNOWN")) upper else "UNKNOWN"
@@ -109,7 +178,20 @@ class IndexDb(ctx: Context) {
         }
     }
 
-    fun list(verdict: String? = null, platform: String? = null, query: String? = null, limit: Int = 200): List<JSONObject> {
+    private fun tagClause(tag: String): Pair<String, List<String>> {
+        val needle = tag.trim()
+        val like = "%\"$needle\"%"
+        val parts = mutableListOf("tags LIKE ?", "custom_tags LIKE ?")
+        val args = mutableListOf(like, like)
+        val hits = AUTO_VERDICT_TAGS.filter { (_, tags) -> needle in tags }.keys.sorted()
+        if (hits.isNotEmpty()) {
+            parts.add("verdict IN (${hits.joinToString(",") { "?" }})")
+            args.addAll(hits)
+        }
+        return "(${parts.joinToString(" OR ")})" to args
+    }
+
+    fun list(verdict: String? = null, platform: String? = null, query: String? = null, tag: String? = null, limit: Int = 200): List<JSONObject> {
         val clauses = mutableListOf(visible)
         val args = mutableListOf<String>()
         if (!verdict.isNullOrEmpty()) { clauses.add("verdict=?"); args.add(verdict.uppercase()) }
@@ -119,6 +201,10 @@ class IndexDb(ctx: Context) {
             val like = "%$query%"
             args.addAll(listOf(like, like, like))
         }
+        if (!tag.isNullOrBlank()) {
+            val (clause, targs) = tagClause(tag)
+            clauses.add(clause); args.addAll(targs)
+        }
         val sql = "SELECT * FROM submissions WHERE ${clauses.joinToString(" AND ")} ORDER BY submitted_at DESC LIMIT ?"
         args.add(limit.coerceIn(1, 2000).toString())
         db.rawQuery(sql, args.toTypedArray()).use { c ->
@@ -126,6 +212,25 @@ class IndexDb(ctx: Context) {
             while (c.moveToNext()) out.add(rowToJson(c))
             return out
         }
+    }
+
+    fun allTags(): List<JSONObject> {
+        val counts = linkedMapOf<String, MutableMap<String, Any>>()
+        fun bump(name: String, kind: String) {
+            val item = counts.getOrPut(name) { mutableMapOf("tag" to name, "count" to 0, "kinds" to mutableListOf<String>()) }
+            item["count"] = (item["count"] as Int) + 1
+            @Suppress("UNCHECKED_CAST")
+            val kinds = item["kinds"] as MutableList<String>
+            if (kind !in kinds) kinds.add(kind)
+        }
+        allRows().forEach { row ->
+            U.strings(row.optJSONArray("tags") ?: JSONArray()).forEach { bump(it, "problem") }
+            U.strings(row.optJSONArray("custom_tags") ?: JSONArray()).forEach { bump(it, "custom") }
+            verdictTags(row.optString("verdict")).forEach { bump(it, "verdict") }
+        }
+        return counts.values.sortedWith(
+            compareByDescending<MutableMap<String, Any>> { it["count"] as Int }.thenBy { it["tag"] as String }
+        ).map { U.obj("tag" to it["tag"], "count" to it["count"], "kinds" to it["kinds"]) }
     }
 
     fun allForProblem(platform: String, problemId: String): List<JSONObject> {
@@ -179,8 +284,27 @@ class IndexDb(ctx: Context) {
         val solved = mutableSetOf<Pair<String, String>>()
         val attempted = mutableSetOf<Pair<String, String>>()
         val unsolved = mutableMapOf<Pair<String, String>, JSONObject>()
+        // 收藏前记录的界面统计按提交（id 唯一）聚合一次，避免重复统计或漏统。
+        val testpointStats = JSONObject()
+        var testpointTotal = 0
+        var statsCovered = 0
         var accepted = 0
         for (row in rows) {
+            val snap = row.optJSONObject("stats")
+            val counts = snap?.optJSONObject("testpoints")?.optJSONObject("counts")
+            if (counts != null) {
+                statsCovered++
+                val keys = counts.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val n = counts.optInt(k, 0)
+                    if (n > 0) {
+                        val upper = k.uppercase()
+                        testpointStats.put(upper, testpointStats.optInt(upper) + n)
+                        testpointTotal += n
+                    }
+                }
+            }
             val verdict = row.optString("verdict")
             val platform = row.optString("platform")
             val problem = row.optString("problem_id")
@@ -197,7 +321,7 @@ class IndexDb(ctx: Context) {
                 "platform" to platform, "problem_id" to problem,
                 "problem_name" to row.optString("problem_name"), "verdict" to verdict, "last_at" to at
             )
-            val tagArray = row.optJSONArray("tags") ?: JSONArray()
+            val tagArray = row.optJSONArray("all_tags") ?: row.optJSONArray("tags") ?: JSONArray()
             for (i in 0 until tagArray.length()) {
                 val tag = tagArray.optString(i)
                 val counter = tags.getOrPut(tag) { mutableMapOf() }
@@ -229,7 +353,10 @@ class IndexDb(ctx: Context) {
             "monthly" to monthRows,
             "tag_stats" to tagRows,
             "unsolved" to unsolvedRows,
-            "platforms" to platforms
+            "platforms" to platforms,
+            "testpoint_stats" to testpointStats,
+            "testpoint_total" to testpointTotal,
+            "stats_covered_submissions" to statsCovered
         )
     }
 

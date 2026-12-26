@@ -13,6 +13,60 @@ from .config import META_BEGIN, META_END
 
 VERDICTS = {"AC", "WA", "RE", "CE", "PE", "TLE", "MLE", "OLE", "PARTIAL", "UNKNOWN"}
 
+# 判题结果的可读中文名与标签，用于醒目展示与快速检索（尤其 CE / TLE 这类问题提交）。
+VERDICT_LABELS: dict[str, str] = {
+    "AC": "通过",
+    "WA": "答案错误",
+    "RE": "运行错误",
+    "CE": "编译错误",
+    "PE": "格式错误",
+    "TLE": "超时",
+    "MLE": "内存超限",
+    "OLE": "输出超限",
+    "PARTIAL": "部分通过",
+    "UNKNOWN": "未知结果",
+}
+
+# 自动标签：为每个判题结果派生一个可检索的中文标签（不再重复加英文缩写，
+# 例如 TLE 只打「超时」、不再同时打「TLE」，避免同类标签冗余）。
+# 仅对问题提交（非 AC）自动打标签，避免 AC 提交都挂一个相同标签造成噪音。
+AUTO_VERDICT_TAGS: dict[str, list[str]] = {
+    "AC": [],
+    "WA": ["答案错误"],
+    "RE": ["运行错误"],
+    "CE": ["编译错误"],
+    "PE": ["格式错误"],
+    "TLE": ["超时"],
+    "MLE": ["内存超限"],
+    "OLE": ["输出超限"],
+    "PARTIAL": ["部分通过"],
+    "UNKNOWN": [],
+}
+
+
+def verdict_tags(verdict: str) -> list[str]:
+    """Return auto-derived searchable tags for a normalized verdict."""
+    return list(AUTO_VERDICT_TAGS.get(str(verdict or "").upper(), []))
+
+
+def merge_tags(
+    problem_tags: Iterable[Any] | None,
+    custom_tags: Iterable[Any] | None = None,
+    verdict: str = "",
+) -> list[str]:
+    """Combine problem tags, user custom tags and auto verdict tags, deduped in order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for group in (problem_tags or [], custom_tags or [], verdict_tags(verdict)):
+        for raw in group or []:
+            tag = str(raw or "").strip()
+            if not tag or tag in seen:
+                continue
+            seen.add(tag)
+            out.append(tag)
+    return out
+
+
 _VERDICT_MAP = {
     "OK": "AC",
     "ACCEPTED": "AC",
@@ -36,6 +90,16 @@ _VERDICT_MAP = {
     "SKIPPED": "UNKNOWN",
     "TESTING": "UNKNOWN",
     "PENDING": "UNKNOWN",
+    # 中文判题结果（洛谷等页面/扩展推送）
+    "通过": "AC", "已通过": "AC",
+    "答案错误": "WA", "错误": "WA",
+    "编译错误": "CE", "编译失败": "CE", "编译出错": "CE",
+    "运行错误": "RE", "运行时错误": "RE",
+    "格式错误": "PE",
+    "时间超限": "TLE", "超时": "TLE",
+    "内存超限": "MLE", "内存超出": "MLE",
+    "输出超限": "OLE",
+    "部分通过": "PARTIAL",
 }
 
 _LANGUAGE_EXT = (
@@ -151,21 +215,32 @@ class Submission:
     verdict: str
     submitted_at: datetime
     tags: list[str] = field(default_factory=list)
+    custom_tags: list[str] = field(default_factory=list)
     git_commit: str | None = None
     raw_verdict: str | None = None
     duration_ms: int | None = None
     memory_bytes: int | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+    # 收藏前采集并记录的界面统计快照（测试点分布、分数、评测状态等）。
+    # 随 Git meta 落盘，约束「先统计后收藏」且按提交 ID 唯一，避免重复统计或漏统。
+    stats: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.verdict = normalize_verdict(self.verdict)
         if isinstance(self.submitted_at, str):
             self.submitted_at = parse_datetime(self.submitted_at)
         self.tags = [str(tag) for tag in (self.tags or [])]
+        self.custom_tags = [str(tag).strip() for tag in (self.custom_tags or []) if str(tag).strip()]
+        self.stats = dict(self.stats or {})
 
     @property
     def source_available(self) -> bool:
         return bool(self.source_code.strip())
+
+    @property
+    def all_tags(self) -> list[str]:
+        """Problem tags + user custom tags + auto verdict tags, deduped."""
+        return merge_tags(self.tags, self.custom_tags, self.verdict)
 
     @property
     def import_hash(self) -> str:
@@ -183,17 +258,23 @@ class Submission:
             "raw_verdict": self.raw_verdict or self.verdict,
             "submitted_at": self.submitted_at.isoformat(),
             "tags": self.tags,
+            "custom_tags": self.custom_tags,
+            "verdict_tags": verdict_tags(self.verdict),
             "source_path": source_path,
             "source_available": self.source_available,
             "duration_ms": self.duration_ms,
             "memory_bytes": self.memory_bytes,
             "import_hash": self.import_hash,
+            "stats": self.stats,
         }
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["submitted_at"] = self.submitted_at.isoformat()
         data["verdict"] = self.verdict
+        data["verdict_label"] = VERDICT_LABELS.get(self.verdict, self.verdict)
+        data["verdict_tags"] = verdict_tags(self.verdict)
+        data["all_tags"] = self.all_tags
         return data
 
 
