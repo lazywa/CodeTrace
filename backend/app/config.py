@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "CodeTrace"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
 META_BEGIN = "---codetrace-meta---"

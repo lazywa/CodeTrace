@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "题迹 CodeTrace · 洛谷只读收录",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "只读收录洛谷页面上真实可见的提交与样例，单向推送到本机 127.0.0.1:8787。不爬取、不提交、不发站外请求。",
   "permissions": ["activeTab", "scripting"],
   "host_permissions": [

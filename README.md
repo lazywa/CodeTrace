@@ -161,7 +161,7 @@ python packaging/build.py --skip-exe --wheel     # 只出 pip wheel（开发者�
 
 ```
 CodeTrace/
-├─ CodeTrace-0.1.0-win-x64.exe    程序
+├─ CodeTrace-0.2.0-win-x64.exe    程序
 ├─ run.bat                        双击启动（优先用 exe）
 ├─ data/                          全部数据，跟着文件夹走
 │  ├─ submissions-repo/           Git 真相源：提交历史、源码、墓碑、黑名单、时间校正
@@ -185,7 +185,7 @@ CodeTrace/
 迁移后自检：
 
 ```bat
-CodeTrace-0.1.0-win-x64.exe --check
+CodeTrace-0.2.0-win-x64.exe --check
 ```
 
 `git.available` 应为 `true`，`data_dir` 应指向本文件夹的 `data`。打开工作台后 `/api/overview` 的 `repo_path` 也应指向这里的 `data\submissions-repo`。

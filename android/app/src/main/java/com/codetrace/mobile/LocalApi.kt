@@ -37,7 +37,7 @@ class LocalApi(private val ctx: Context) {
         val payload = U.obj(body)
         return when {
             path == "/api/health" && method == "GET" ->
-                ok(U.obj("ok" to true, "name" to "CodeTrace", "version" to "0.1.0"))
+                ok(U.obj("ok" to true, "name" to "CodeTrace", "version" to "0.2.0"))
 
             path == "/api/env" && method == "GET" -> ok(env())
 

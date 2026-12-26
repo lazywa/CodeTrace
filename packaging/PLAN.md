@@ -46,7 +46,7 @@ python packaging/build.py --publish             # onedir 之上：同步 dist/Co
 
 ## 4. 发布检查清单
 
-- [ ] `backend/app/config.py` 的 `APP_VERSION` 与 `build.py` 读到的版本一致（默认回退 `0.1.0`）
+- [ ] `backend/app/config.py` 的 `APP_VERSION` 与 `build.py` 读到的版本一致（默认回退 `0.2.0`）
 - [ ] `python packaging/build.py --target both --publish` 成功，无 ERROR
 - [ ] `dist/` 下存在：`.exe`、`.zip`、`.exe.sha256`、`.zip.sha256`、`CodeTrace-<version>/`、`codetrace-extension-<version>.zip`
 - [ ] 校验：`certutil -hashfile <file> SHA256`（Windows）或 `sha256sum -c`，与 `.sha256` 一致

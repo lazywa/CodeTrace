@@ -11,7 +11,7 @@
 | 权限 | INTERNET + ACCESS_NETWORK_STATE；本地存储使用应用私有目录，Android 9 及以下保留旧存储权限声明 |
 | 兼容范围 | Android 5.0（API 21）及以上，纯 Java/Kotlin 字节码，不依赖特定 CPU 架构 |
 
-应用标识：`com.codetrace.mobile`；版本名：`1.0.1`；版本号：`2`。
+应用标识：`com.codetrace.mobile`；版本名：`1.0.2`；版本号：`3`。
 
 ## 生成 APK
 
@@ -68,7 +68,7 @@ toolchain/sdk/build-tools/35.0.0/apksigner.bat verify --verbose --print-certs \
 ## 验证要点
 
 1. `apksigner verify` 通过，`keytool -list -v -keystore codetrace.jks` 能看到别名 `codetrace`
-2. 用 `aapt dump badging app-release.apk` 检查 `package: name='com.codetrace.mobile'`、`versionCode='2'`、`versionName='1.0.1'`、`sdkVersion:'21'`
+2. 用 `aapt dump badging app-release.apk` 检查 `package: name='com.codetrace.mobile'`、`versionCode='3'`、`versionName='1.0.2'`、`sdkVersion:'21'`
 3. 安装：`adb install -r app-release.apk`（或在手机文件管理器中点击 APK，允许安装未知来源）
 4. 首次打开为空数据（不含任何预置提交记录）；若时间线空白属正常，可在应用内同步 Codeforces 或导入数据 zip
 5. 切到「连接与数据」测试连接电脑：电脑需启动 CodeTrace，手机与电脑在同一局域网；端点形如 `http://192.168.x.x:8787`

@@ -15,7 +15,7 @@ class Bridge(private val activity: MainActivity) {
     fun getHost(): String = Prefs.host(activity)
 
     @JavascriptInterface
-    fun version(): String = "0.1.0"
+    fun version(): String = "0.2.0"
 
     @JavascriptInterface
     fun reload() = activity.runOnUiThread { activity.reloadPage() }

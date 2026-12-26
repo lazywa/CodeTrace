@@ -27,7 +27,7 @@ logger = logging.getLogger("codetrace")
 service = CodeTraceService(settings)
 review = ReviewService(service)
 
-app = FastAPI(title="CodeTrace", version="0.1.0")
+app = FastAPI(title="CodeTrace", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -89,7 +89,7 @@ async def unexpected_error_handler(_: Request, exc: Exception) -> JSONResponse:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"ok": True, "name": "CodeTrace", "version": "0.1.0"}
+    return {"ok": True, "name": "CodeTrace", "version": "0.2.0"}
 
 
 @app.get("/api/env")

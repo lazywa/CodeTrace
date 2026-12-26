@@ -33,7 +33,7 @@ VERSION_FILE = ROOT / "packaging" / "file_version.txt"
 BACKEND = ROOT / "backend"
 EXTENSION = ROOT / "extension"
 
-DEFAULT_VERSION = "0.1.0"
+DEFAULT_VERSION = "0.2.0"
 HIDDEN_IMPORTS = [
     "fastapi",
     "uvicorn",

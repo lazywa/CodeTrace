@@ -11,8 +11,10 @@ venv/
 dist/
 build/
 packaging/file_version.txt
-CodeTrace-0.1.0-win-x64.exe
-CodeTrace-0.1.0-win-x64.exe.sha256
+CodeTrace-*-win-x64.exe
+CodeTrace-*-win-x64.exe.sha256
+codetrace-extension-*.zip
+codetrace-extension-*.zip.sha256
 codetrace-data.zip
 pick
 release-assets/

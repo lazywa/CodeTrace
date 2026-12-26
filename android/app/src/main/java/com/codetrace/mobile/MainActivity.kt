@@ -29,7 +29,7 @@ class MainActivity : Activity() {
     private var port = 8787
 
     companion object {
-        private const val VERSION_NAME = "1.0.1"
+        private const val VERSION_NAME = "1.0.2"
 
         /**
          * 1.0.0 安装包误把个人数据快照打进了 assets/initial-data.zip。
