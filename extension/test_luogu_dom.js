@@ -100,7 +100,7 @@ for (let i = 1; i <= 10; i++) {
 root.appendChild(testpoints);
 
 const infoCard = box([
-  leaf("span", "llayilan"),
+  leaf("span", "demo_user"),
   box([leaf("span", "所属题目"), leaf("a", "P17104 [入门赛 #49] 奇怪的不等式题")], "row"),
   box([leaf("span", "评测状态"), leaf("span", "Unaccepted", "status")], "row"),
   box([leaf("span", "评测分数"), leaf("span", "70")], "row"),
